@@ -1,7 +1,11 @@
+import { appConfirm } from './AppDialog';
 import React, { useEffect, useState, useMemo } from 'react';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import ThemedSelect from './ThemedSelect';
+import ThemeButton from './ThemeButton';
 
-const API_BASE_URL = 'http://127.0.0.1:8000';
+const API_BASE_URL = API_ORIGIN;
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -318,7 +322,7 @@ const MoM = () => {
   };
 
   const deleteMom = async (id) => {
-    if (!window.confirm('Are you sure you want to delete this MoM?')) return;
+    if (!(await appConfirm({ tone: 'danger', title: 'Delete these minutes?', message: 'This Minutes of Meeting record will be permanently removed.', confirmText: 'Delete' }))) return;
     setError(''); setSuccess('');
     try {
       await axios.delete(`${API_BASE_URL}/api/moms/${id}/delete/`, { headers: getAuthHeaders() });
@@ -402,15 +406,8 @@ const MoM = () => {
           font-size: 30px; line-height: 1.15; font-weight: 700;
         }
         .mom-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-        .mom-rule {
-          width: 54px; height: 3px; background: var(--gold);
-          margin-top: 16px; position: relative;
-        }
-        .mom-rule::after {
-          content: ""; position: absolute; right: -6px; top: -3px;
-          width: 8px; height: 8px; border: 1px solid var(--gold);
-          transform: rotate(45deg);
-        }
+        .mom-rule { width: 72px; height: 2px; margin-top: 16px; position: relative; border-radius: 2px; background: linear-gradient(90deg, #38b6e8, rgba(42, 154, 203, 0)); }
+        .mom-rule::after { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; background: #38b6e8; transform: rotate(45deg); box-shadow: 0 0 8px rgba(56, 182, 232, .7); }
 
         /* STATS */
         .mom-stats {
@@ -873,7 +870,7 @@ const MoM = () => {
       <div className="mom-root">
         {/* HEADER */}
         <div className="mom-header">
-          <div className="mom-eyebrow">YANGKHOR HUMAN RESOURCE OFFICE</div>
+          <div className="mom-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
           <h1 className="mom-title">Minutes of Meeting</h1>
           <p className="mom-subtitle">
             Create, manage and maintain project meeting minutes with linked action items.
@@ -939,7 +936,7 @@ const MoM = () => {
             >
               <div className="mom-field">
                 <label className="mom-label">Project</label>
-                <select
+                <ThemedSelect aria-label="Project"
                   className="mom-select"
                   value={selectedProject}
                   onChange={(e) => setSelectedProject(e.target.value)}
@@ -948,7 +945,7 @@ const MoM = () => {
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>{p.name}</option>
                   ))}
-                </select>
+                </ThemedSelect>
                 {loadingProjects && (
                   <div style={{ fontSize: 11.5, color: '#9CA3AF' }}>Loading projects…</div>
                 )}
@@ -957,7 +954,7 @@ const MoM = () => {
               {selectedProject && (
                 <div className="mom-field">
                   <label className="mom-label">Module / Sub-project</label>
-                  <select
+                  <ThemedSelect aria-label="Module"
                     className="mom-select"
                     value={selectedSubProject}
                     onChange={(e) => setSelectedSubProject(e.target.value)}
@@ -966,7 +963,7 @@ const MoM = () => {
                     {subProjects.map((sp) => (
                       <option key={sp.id} value={sp.id}>{sp.name}</option>
                     ))}
-                  </select>
+                  </ThemedSelect>
                   {loadingSubProjects && (
                     <div style={{ fontSize: 11.5, color: '#9CA3AF' }}>Loading modules…</div>
                   )}
@@ -987,14 +984,10 @@ const MoM = () => {
                 {isEditing ? 'Edit Minutes of Meeting' : 'Create New Minutes of Meeting'}
               </h2>
               {isEditing && (
-                <button
+                <ThemeButton variant="ghost" size="md" icon={<Icon path={icons.x} size={14} />}
                   className="mom-btn mom-btn-ghost"
                   style={{ height: 36, padding: '0 14px', fontSize: 12.5 }}
-                  onClick={resetForm}
-                >
-                  <Icon path={icons.x} size={14} />
-                  Cancel Edit
-                </button>
+                  onClick={resetForm} text="Cancel Edit" />
               )}
             </div>
 
@@ -1034,27 +1027,20 @@ const MoM = () => {
                     Attendees
                   </div>
                   <div className="mom-attendees-tools">
-                    <button
+                    <ThemeButton variant="soft-gold" size="xs"
                       type="button"
                       className="mom-mini-btn mom-mini-btn-primary"
-                      onClick={selectAllAttendees}
-                    >
-                      Select All
-                    </button>
-                    <button
+                      onClick={selectAllAttendees} text="Select All" />
+                    <ThemeButton variant="ghost" size="xs"
                       type="button"
                       className="mom-mini-btn mom-mini-btn-ghost"
-                      onClick={clearAttendees}
-                    >
-                      Clear
-                    </button>
-                    <button
+                      onClick={clearAttendees} text="Clear" />
+                    <ThemeButton variant="ghost" size="xs"
                       type="button"
                       className="mom-mini-btn mom-mini-btn-ghost"
-                      onClick={() => setShowAttendees((v) => !v)}
-                    >
+                      onClick={() => setShowAttendees((v) => !v)}>
                       {showAttendees ? 'Hide' : 'Show'}
-                    </button>
+                    </ThemeButton>
                   </div>
                 </div>
 
@@ -1224,22 +1210,17 @@ const MoM = () => {
 
               {/* ACTIONS */}
               <div style={{ display: 'flex', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
-                <button
+                <ThemeButton variant="primary" size="md" icon={<Icon path={icons.save} size={16} />}
                   className="mom-btn mom-btn-primary"
                   onClick={handleSubmit}
-                  disabled={saving}
-                >
-                  <Icon path={icons.save} size={16} />
+                  disabled={saving}>
                   {saving ? 'Saving…' : isEditing ? 'Update MoM' : 'Save & Generate .docx'}
-                </button>
+                </ThemeButton>
                 {isEditing && (
-                  <button
+                  <ThemeButton variant="ghost" size="md"
                     className="mom-btn mom-btn-ghost"
                     onClick={resetForm}
-                    disabled={saving}
-                  >
-                    Cancel
-                  </button>
+                    disabled={saving} text="Cancel" />
                 )}
               </div>
             </div>
@@ -1305,20 +1286,12 @@ const MoM = () => {
                         </div>
                       </div>
                       <div className="mom-item-actions">
-                        <button
+                        <ThemeButton variant="soft" size="xs" icon={<Icon path={icons.edit} size={13} />}
                           className="mom-icon-btn mom-icon-btn-edit"
-                          onClick={() => startEdit(mom)}
-                        >
-                          <Icon path={icons.edit} size={13} />
-                          Edit
-                        </button>
-                        <button
+                          onClick={() => startEdit(mom)} text="Edit" />
+                        <ThemeButton variant="soft-danger" size="xs" icon={<Icon path={icons.trash} size={13} />}
                           className="mom-icon-btn mom-icon-btn-del"
-                          onClick={() => deleteMom(mom.id)}
-                        >
-                          <Icon path={icons.trash} size={13} />
-                          Delete
-                        </button>
+                          onClick={() => deleteMom(mom.id)} text="Delete" />
                       </div>
                     </div>
 

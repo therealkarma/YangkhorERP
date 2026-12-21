@@ -1,6 +1,8 @@
+import { appAlert } from './AppDialog';
 import React, { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
 
 const Login = () => {
   const location = useLocation();
@@ -21,7 +23,7 @@ const Login = () => {
     setError('');
     setLoading(true);
     try {
-      const response = await axios.post('http://127.0.0.1:8000/api/login/', {
+      const response = await axios.post(`${API_ORIGIN}/api/login/`, {
         username, password, role: selectedRole
       });
       localStorage.setItem('access_token', response.data.access);
@@ -39,11 +41,11 @@ const Login = () => {
     setQrLoading(true);
     try {
       // No auth header needed because backend is AllowAny
-      const res = await axios.get('http://127.0.0.1:8000/api/attendance/generate-qr/');
+      const res = await axios.get(`${API_ORIGIN}/api/attendance/generate-qr/`);
       setQrCode(res.data.qr_code);
       setShowQR(true);
     } catch (err) {
-      alert('Failed to load QR code');
+      appAlert({ tone: 'error', title: 'QR code unavailable', message: 'The attendance QR code could not be loaded. Please try again.' });
     } finally {
       setQrLoading(false);
     }

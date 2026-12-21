@@ -1,7 +1,11 @@
+import { appConfirm } from './AppDialog';
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import ThemedSelect from './ThemedSelect';
+import ThemeButton from './ThemeButton';
 
-const API_BASE_URL = 'http://127.0.0.1:8000';
+const API_BASE_URL = API_ORIGIN;
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -303,12 +307,12 @@ const ProjectInHand = () => {
 
   const deleteProject = async (id) => {
     const project = projects.find((p) => p.id === id);
-    if (
-      !window.confirm(
-        `Are you sure you want to delete "${project?.name || 'this project'}"?\n\nThis may also delete its modules/tasks depending on your backend configuration.`
-      )
-    )
-      return;
+    if (!(await appConfirm({
+      tone: 'danger',
+      title: `Delete "${project?.name || 'this project'}"?`,
+      message: 'Its modules and tasks may be deleted with it. This cannot be undone.',
+      confirmText: 'Delete project',
+    }))) return;
 
     try {
       await axios.delete(`${API_BASE_URL}/api/projects/${id}/delete/`, {
@@ -428,7 +432,7 @@ const ProjectInHand = () => {
   };
 
   const deleteSubProject = async (id) => {
-    if (!window.confirm('Are you sure you want to delete this module?')) return;
+    if (!(await appConfirm({ tone: 'danger', title: 'Delete this module?', message: 'The module will be permanently removed.', confirmText: 'Delete module' }))) return;
     try {
       await axios.delete(`${API_BASE_URL}/api/subprojects/${id}/delete/`, {
         headers: getHeaders(),
@@ -510,15 +514,8 @@ const ProjectInHand = () => {
           font-size: 30px; line-height: 1.15; font-weight: 700;
         }
         .pi-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-        .pi-rule {
-          width: 54px; height: 3px; background: var(--gold);
-          margin-top: 16px; position: relative;
-        }
-        .pi-rule::after {
-          content: ""; position: absolute; right: -6px; top: -3px;
-          width: 8px; height: 8px; border: 1px solid var(--gold);
-          transform: rotate(45deg);
-        }
+        .pi-rule { width: 72px; height: 2px; margin-top: 16px; position: relative; border-radius: 2px; background: linear-gradient(90deg, #38b6e8, rgba(42, 154, 203, 0)); }
+        .pi-rule::after { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; background: #38b6e8; transform: rotate(45deg); box-shadow: 0 0 8px rgba(56, 182, 232, .7); }
 
         /* STATS */
         .pi-stats {
@@ -998,7 +995,7 @@ const ProjectInHand = () => {
       <div className="pi-root">
         {/* ============ HEADER ============ */}
         <div className="pi-header">
-          <div className="pi-eyebrow">YANGKHOR HUMAN RESOURCE OFFICE</div>
+          <div className="pi-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
           <h1 className="pi-title">Project In-Hand</h1>
           <p className="pi-subtitle">
             Manage projects, modules, timelines and progress.
@@ -1035,7 +1032,7 @@ const ProjectInHand = () => {
               </span>
               {showProjectForm ? 'Create New Project' : 'Manage Projects'}
             </h2>
-            <button
+            <ThemeButton variant={showProjectForm ? 'ghost' : 'gold'} size="md" icon={<Icon path={showProjectForm ? icons.x : icons.plus} size={15} />}
               className={`pi-btn ${showProjectForm ? 'pi-btn-soft' : 'pi-btn-gold'}`}
               onClick={() => {
                 if (showProjectForm) resetProjectForm();
@@ -1043,11 +1040,9 @@ const ProjectInHand = () => {
                   cancelEditProject();
                   setShowProjectForm(true);
                 }
-              }}
-            >
-              <Icon path={showProjectForm ? icons.x : icons.plus} size={15} />
+              }}>
               {showProjectForm ? 'Cancel' : 'New Project'}
-            </button>
+            </ThemeButton>
           </div>
 
           <div className="pi-card-body">
@@ -1059,7 +1054,7 @@ const ProjectInHand = () => {
                   </label>
                   <input
                     className="pi-input"
-                    placeholder="e.g. Yangkhor HRO Portal"
+                    placeholder="e.g. Yang Khor HRO Portal"
                     value={newProject.name}
                     onChange={(e) => handleProjectChange('name', e.target.value)}
                     required
@@ -1095,7 +1090,7 @@ const ProjectInHand = () => {
                   </div>
                   <div className="pi-field">
                     <label className="pi-label">Status</label>
-                    <select
+                    <ThemedSelect aria-label="Project status"
                       className="pi-form-select"
                       value={newProject.status}
                       onChange={(e) => handleProjectChange('status', e.target.value)}
@@ -1103,18 +1098,16 @@ const ProjectInHand = () => {
                       {PROJECT_STATUSES.map((s) => (
                         <option key={s.value} value={s.value}>{s.label}</option>
                       ))}
-                    </select>
+                    </ThemedSelect>
                   </div>
                 </div>
                 <div>
-                  <button
+                  <ThemeButton variant="success" size="md" icon={<Icon path={icons.check} size={15} />}
                     type="submit"
                     className="pi-btn pi-btn-success"
-                    disabled={savingProject}
-                  >
-                    <Icon path={icons.check} size={15} />
+                    disabled={savingProject}>
                     {savingProject ? 'Creating…' : 'Create Project'}
-                  </button>
+                  </ThemeButton>
                 </div>
               </form>
             )}
@@ -1138,7 +1131,7 @@ const ProjectInHand = () => {
                     onChange={(e) => setProjectSearch(e.target.value)}
                   />
                 </div>
-                <select
+                <ThemedSelect size="sm" aria-label="Filter by status"
                   className="pi-select"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
@@ -1147,7 +1140,7 @@ const ProjectInHand = () => {
                   {PROJECT_STATUSES.map((s) => (
                     <option key={s.value} value={s.value}>{s.label}</option>
                   ))}
-                </select>
+                </ThemedSelect>
               </div>
             </div>
 
@@ -1253,7 +1246,7 @@ const ProjectInHand = () => {
 
                         {/* Actions */}
                         <div className="pi-project-actions">
-                          <select
+                          <ThemedSelect size="sm" aria-label="Project status"
                             className="pi-project-select"
                             value={project.status}
                             onChange={(e) => updateProjectStatus(project.id, e.target.value)}
@@ -1261,21 +1254,13 @@ const ProjectInHand = () => {
                             {PROJECT_STATUSES.map((s) => (
                               <option key={s.value} value={s.value}>{s.label}</option>
                             ))}
-                          </select>
-                          <button
+                          </ThemedSelect>
+                          <ThemeButton variant="soft" size="xs" icon={<Icon path={icons.edit} size={13} />}
                             className="pi-icon-btn pi-icon-btn-edit"
-                            onClick={() => startEditProject(project)}
-                          >
-                            <Icon path={icons.edit} size={13} />
-                            Edit
-                          </button>
-                          <button
+                            onClick={() => startEditProject(project)} text="Edit" />
+                          <ThemeButton variant="soft-danger" size="xs" icon={<Icon path={icons.trash} size={13} />}
                             className="pi-icon-btn pi-icon-btn-del"
-                            onClick={() => deleteProject(project.id)}
-                          >
-                            <Icon path={icons.trash} size={13} />
-                            Delete
-                          </button>
+                            onClick={() => deleteProject(project.id)} text="Delete" />
                         </div>
                       </div>
 
@@ -1335,7 +1320,7 @@ const ProjectInHand = () => {
                             </div>
                             <div className="pi-field">
                               <label className="pi-label">Status</label>
-                              <select
+                              <ThemedSelect aria-label="Project status"
                                 className="pi-form-select"
                                 value={editProject.status}
                                 onChange={(e) => handleEditProjectChange('status', e.target.value)}
@@ -1343,25 +1328,20 @@ const ProjectInHand = () => {
                                 {PROJECT_STATUSES.map((s) => (
                                   <option key={s.value} value={s.value}>{s.label}</option>
                                 ))}
-                              </select>
+                              </ThemedSelect>
                             </div>
                           </div>
                           <div style={{ display: 'flex', gap: 10 }}>
-                            <button
+                            <ThemeButton variant="primary" size="md" icon={<Icon path={icons.check} size={15} />}
                               type="submit"
                               className="pi-btn pi-btn-navy"
-                              disabled={savingProject}
-                            >
-                              <Icon path={icons.check} size={15} />
+                              disabled={savingProject}>
                               {savingProject ? 'Updating…' : 'Update Project'}
-                            </button>
-                            <button
+                            </ThemeButton>
+                            <ThemeButton variant="ghost" size="md"
                               type="button"
                               className="pi-btn pi-btn-soft"
-                              onClick={cancelEditProject}
-                            >
-                              Cancel
-                            </button>
+                              onClick={cancelEditProject} text="Cancel" />
                           </div>
                         </form>
                       )}
@@ -1379,7 +1359,7 @@ const ProjectInHand = () => {
                                 {modules.length} module{modules.length !== 1 ? 's' : ''}
                               </div>
                             </div>
-                            <button
+                            <ThemeButton variant={showSubProjectForm && selectedParentProjectId === project.id ? 'ghost' : 'purple'} size="sm" icon={<Icon path={showSubProjectForm && selectedParentProjectId === project.id ? icons.x : icons.plus} size={14} />}
                               className={`pi-btn ${showSubProjectForm && selectedParentProjectId === project.id ? 'pi-btn-soft' : 'pi-btn-purple'}`}
                               style={{ height: 36, padding: '0 14px', fontSize: 12.5 }}
                               onClick={() => {
@@ -1388,11 +1368,9 @@ const ProjectInHand = () => {
                                 } else {
                                   openSubProjectForm(project.id);
                                 }
-                              }}
-                            >
-                              <Icon path={showSubProjectForm && selectedParentProjectId === project.id ? icons.x : icons.plus} size={14} />
+                              }}>
                               {showSubProjectForm && selectedParentProjectId === project.id ? 'Cancel' : 'Add Module'}
-                            </button>
+                            </ThemeButton>
                           </div>
 
                           {/* Create sub-project form */}
@@ -1444,7 +1422,7 @@ const ProjectInHand = () => {
                                   </div>
                                   <div className="pi-field">
                                     <label className="pi-label">Status</label>
-                                    <select
+                                    <ThemedSelect aria-label="Module status"
                                       className="pi-form-select"
                                       value={newSubProject.status}
                                       onChange={(e) => handleSubProjectChange('status', e.target.value)}
@@ -1452,18 +1430,16 @@ const ProjectInHand = () => {
                                       {SUBPROJECT_STATUSES.map((s) => (
                                         <option key={s.value} value={s.value}>{s.label}</option>
                                       ))}
-                                    </select>
+                                    </ThemedSelect>
                                   </div>
                                 </div>
                                 <div>
-                                  <button
+                                  <ThemeButton variant="success" size="md" icon={<Icon path={icons.check} size={15} />}
                                     type="submit"
                                     className="pi-btn pi-btn-success"
-                                    disabled={savingSubProject}
-                                  >
-                                    <Icon path={icons.check} size={15} />
+                                    disabled={savingSubProject}>
                                     {savingSubProject ? 'Saving…' : 'Save Module'}
-                                  </button>
+                                  </ThemeButton>
                                 </div>
                               </div>
                             </form>
@@ -1536,7 +1512,7 @@ const ProjectInHand = () => {
                                           </div>
                                           <div className="pi-field">
                                             <label className="pi-label">Status</label>
-                                            <select
+                                            <ThemedSelect aria-label="Module status"
                                               className="pi-form-select"
                                               value={editSubProject.status}
                                               onChange={(e) => handleEditSubProjectChange('status', e.target.value)}
@@ -1544,25 +1520,20 @@ const ProjectInHand = () => {
                                               {SUBPROJECT_STATUSES.map((s) => (
                                                 <option key={s.value} value={s.value}>{s.label}</option>
                                               ))}
-                                            </select>
+                                            </ThemedSelect>
                                           </div>
                                         </div>
                                         <div style={{ display: 'flex', gap: 10 }}>
-                                          <button
+                                          <ThemeButton variant="primary" size="md" icon={<Icon path={icons.check} size={15} />}
                                             type="submit"
                                             className="pi-btn pi-btn-navy"
-                                            disabled={savingSubProject}
-                                          >
-                                            <Icon path={icons.check} size={15} />
+                                            disabled={savingSubProject}>
                                             {savingSubProject ? 'Updating…' : 'Update Module'}
-                                          </button>
-                                          <button
+                                          </ThemeButton>
+                                          <ThemeButton variant="ghost" size="md"
                                             type="button"
                                             className="pi-btn pi-btn-soft"
-                                            onClick={cancelEditSubProject}
-                                          >
-                                            Cancel
-                                          </button>
+                                            onClick={cancelEditSubProject} text="Cancel" />
                                         </div>
                                       </form>
                                     ) : (
@@ -1592,7 +1563,7 @@ const ProjectInHand = () => {
                                           </div>
                                         </div>
                                         <div className="pi-module-actions">
-                                          <select
+                                          <ThemedSelect size="sm" aria-label="Module status"
                                             className="pi-module-status-select"
                                             value={module.status}
                                             onChange={(e) =>
@@ -1602,7 +1573,7 @@ const ProjectInHand = () => {
                                             {SUBPROJECT_STATUSES.map((s) => (
                                               <option key={s.value} value={s.value}>{s.label}</option>
                                             ))}
-                                          </select>
+                                          </ThemedSelect>
                                           <button
                                             className="pi-mini-icon-btn edit"
                                             onClick={() => startEditSubProject(module)}

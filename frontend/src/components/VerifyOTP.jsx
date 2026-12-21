@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import ThemeButton from './ThemeButton';
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -112,7 +114,7 @@ const VerifyOTP = () => {
 
     setLoading(true);
     try {
-      await axios.post('http://127.0.0.1:8000/api/auth/reset-password/', {
+      await axios.post(`${API_ORIGIN}/api/auth/reset-password/`, {
         email,
         otp,
         new_password: newPassword,
@@ -926,19 +928,11 @@ const VerifyOTP = () => {
             )}
 
             {/* Submit */}
-            <button className="vo-submit" type="submit" disabled={loading}>
-              {loading ? (
-                <>
-                  <span className="vo-spinner" />
-                  Processing...
-                </>
-              ) : (
-                <>
-                  <Icon path={icons.refresh} size={17} />
-                  Reset Password
-                </>
-              )}
-            </button>
+            <ThemeButton
+              type="submit" size="lg" fullWidth className="vo-submit"
+              icon={<Icon path={icons.refresh} size={17} />} text="Reset Password"
+              loading={loading} loadingText="Processing..."
+            />
           </form>
 
           {/* Back to login */}

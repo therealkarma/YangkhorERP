@@ -5,5 +5,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 3000,
+    // listen on the network too, so phones can open the QR check-in page
+    host: true,
   },
 })

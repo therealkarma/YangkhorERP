@@ -1,0 +1,67 @@
+/*
+ * Yang Khor global theme helpers.
+ *
+ * Button pulse: every button sends out one soft ring in a theme colour when it is
+ * hovered or focused. The ring is drawn with `outline` (not box-shadow) so the
+ * buttons keep their own shadows while it plays.
+ *
+ * Colours follow what the button does:
+ *   default  sky blue
+ *   danger   red    (class contains danger / delete / remove / reject / deactivate / cancel-leave)
+ *   success  green  (class contains approve / activate / success / accept)
+ *   warning  gold   (class contains warning / gold / pending)
+ * Set --yk-pulse on any element to pick another colour, or add .no-pulse to turn it off.
+ * ThemeButton (components/ThemeButton.jsx) draws its own ring, so it is skipped here.
+ */
+:root {
+  --yk-pulse-sky: rgba(42, 154, 203, .55);
+  --yk-pulse-red: rgba(225, 29, 72, .45);
+  --yk-pulse-green: rgba(22, 163, 74, .45);
+  --yk-pulse-gold: rgba(201, 154, 50, .55);
+  --yk-pulse-indigo: rgba(45, 53, 139, .45);
+}
+
+:where(button, [role="button"], input[type="submit"], input[type="button"], input[type="reset"]) {
+  --yk-pulse: var(--yk-pulse-sky);
+}
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="submit"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="primary"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="create"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="save"] {
+  --yk-pulse: var(--yk-pulse-indigo);
+}
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="approve"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="activate"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="success"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="accept"] {
+  --yk-pulse: var(--yk-pulse-green);
+}
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="warning"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="gold"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="pending"] {
+  --yk-pulse: var(--yk-pulse-gold);
+}
+/* listed last so "deactivate" wins over "activate" */
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="danger"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="delete"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="remove"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="reject"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="deactivate"],
+:where(button, [role="button"], input[type="submit"], input[type="button"])[class*="logout"] {
+  --yk-pulse: var(--yk-pulse-red);
+}
+
+@keyframes yk-pulse {
+  0%   { outline: 0 solid var(--yk-pulse); outline-offset: 0; }
+  100% { outline: 1em solid transparent; outline-offset: 0; }
+}
+
+:where(button, [role="button"], input[type="submit"], input[type="button"], input[type="reset"]):not(:disabled, [aria-disabled="true"], .no-pulse, .ts-trigger, .ykb):is(:hover, :focus) {
+  animation: yk-pulse 1s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(button, [role="button"], input[type="submit"], input[type="button"], input[type="reset"]):not(:disabled, [aria-disabled="true"], .no-pulse, .ts-trigger, .ykb):is(:hover, :focus) {
+    animation: none;
+  }
+}

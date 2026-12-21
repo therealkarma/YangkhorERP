@@ -1,8 +1,16 @@
+import { appConfirm } from './AppDialog';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import { PenLine, Upload, Trash2 } from 'lucide-react';
+import ImageCropModal from './ImageCropModal';
+import ESignature from './ESignature';
+import ThemedSelect from './ThemedSelect';
+import ThemeButton from './ThemeButton';
+import { defaultAvatar } from './UserAvatar';
 
 // CHANGE 1: Updated API URL to Server IP for production access
-const API_BASE_URL = 'http://127.0.0.1:8000';
+const API_BASE_URL = API_ORIGIN;
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -73,6 +81,9 @@ const MyProfile = () => {
 
   const fileInputRef = useRef(null);
   const avatarInputRef = useRef(null);
+  const signatureInputRef = useRef(null);
+  const [crop, setCrop] = useState(null); // { src, name } while the cropper is open
+  const [sigBusy, setSigBusy] = useState(false);
 
   const token = localStorage.getItem('access_token');
 
@@ -109,13 +120,13 @@ const MyProfile = () => {
       setProfile(res.data);
       setFormData(res.data);
       if (res.data.profile_picture) {
-        const fullUrl = `${API_BASE_URL}${res.data.profile_picture}`;
-        setPreviewImage(fullUrl);
-        localStorage.setItem('user_profile_pic', fullUrl);
+        setPreviewImage(`${API_BASE_URL}${res.data.profile_picture}`);
+        localStorage.setItem('user_profile_pic', res.data.profile_picture);
       } else {
         setPreviewImage(null);
         localStorage.removeItem('user_profile_pic');
       }
+      window.dispatchEvent(new Event('hro-profile-updated'));
     } catch (err) {
       console.error(err);
     } finally {
@@ -136,11 +147,69 @@ const MyProfile = () => {
   };
 
   const handleImageChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      setPreviewImage(URL.createObjectURL(file));
-      setFormData({ ...formData, profile_picture: file });
+    const file = e.target.files?.[0];
+    e.target.value = ''; // allow choosing the same file again
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Please choose an image file (JPG, PNG or WebP).', 'error');
+      return;
     }
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('That image is larger than 10 MB. Please choose a smaller one.', 'error');
+      return;
+    }
+    setCrop({ src: URL.createObjectURL(file), name: file.name });
+  };
+
+  const closeCrop = () => {
+    if (crop?.src) URL.revokeObjectURL(crop.src);
+    setCrop(null);
+  };
+
+  const handleCropDone = (file) => {
+    closeCrop();
+    setPreviewImage(URL.createObjectURL(file));
+    setFormData((f) => ({ ...f, profile_picture: file }));
+    showToast('Photo ready. Click Save to keep it.', 'success');
+  };
+
+  // E-signature: saved straight away (PATCH only touches the signature).
+  const saveSignature = async (body, okMsg) => {
+    setSigBusy(true);
+    try {
+      const res = await axios.patch(`${API_BASE_URL}/api/my-profile/`, body, {
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' },
+      });
+      setProfile((pr) => ({ ...pr, e_signature: res.data.e_signature }));
+      showToast(okMsg, 'success');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Could not update your e-signature.', 'error');
+    } finally {
+      setSigBusy(false);
+    }
+  };
+
+  const handleSignatureChange = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+      showToast('Please upload a PNG, JPG or WebP image of your signature.', 'error');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('Signature image must be 2 MB or smaller.', 'error');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('e_signature', file);
+    saveSignature(fd, 'E-signature uploaded');
+  };
+
+  const removeSignature = () => {
+    const fd = new FormData();
+    fd.append('remove_e_signature', 'true');
+    saveSignature(fd, 'E-signature removed. Your typed signature will be used.');
   };
 
   // const handleSave = async () => {
@@ -288,7 +357,7 @@ const MyProfile = () => {
     }
   };
 const handleDelete = async (filePath) => {
-  if (!window.confirm("Are you sure?")) return;
+  if (!(await appConfirm({ tone: 'danger', title: 'Delete this file?', message: 'It will be permanently removed from your profile files.', confirmText: 'Delete' }))) return;
   let cleanPath = filePath;
   const userPrefix = `user_uploads/${localStorage.getItem('user_id')}/`;
   if (cleanPath.startsWith(userPrefix)) {
@@ -666,6 +735,16 @@ const handleDelete = async (filePath) => {
         }
 
         /* ==================== CARDS ==================== */
+        .mp-sig { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 26px; align-items: center; margin-top: 18px; }
+        .mp-sig-preview { padding: 18px 22px 16px; border-radius: 14px; border: 1px dashed rgba(45, 53, 139, .25);
+          background: repeating-linear-gradient(0deg, #fff, #fff 27px, rgba(42, 154, 203, .06) 28px); }
+        .mp-sig-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+        .mp-sig-btn { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 10px;
+          border: 1px solid rgba(45, 53, 139, .3); background: #fff; color: #2d358b; font-size: 12.5px; font-weight: 700; cursor: pointer; font-family: inherit; }
+        .mp-sig-btn.primary { border: 0; color: #fff; background: linear-gradient(100deg, #2d358b, #2a9acb); box-shadow: 0 8px 18px rgba(45, 53, 139, .24); }
+        .mp-sig-btn:disabled { opacity: .6; cursor: wait; }
+        .mp-sig-hint { flex-basis: 100%; color: #8a90b0; font-size: 11.5px; }
+        @media (max-width: 760px) { .mp-sig { grid-template-columns: 1fr; } }
         .mp-card {
           position: relative;
           background: #fff;
@@ -1035,27 +1114,122 @@ const handleDelete = async (filePath) => {
           .mp-btn:hover, .mp-icon-btn:hover, .mp-stat:hover,
           .mp-avatar-edit:hover, .mp-dropzone:hover { transform: none; }
         }
+
+        /* ==================== UNIFORM THEME (matches Attendance / Dashboard) ==================== */
+        /* page header: gold eyebrow, Georgia title, sky diamond rule, actions on the right */
+        .mp-header {
+          display: flex; justify-content: space-between; align-items: flex-start;
+          gap: 20px; margin-bottom: 22px; flex-wrap: wrap;
+        }
+        .mp-eyebrow { color: var(--gold); font-size: 10px; font-weight: 700; letter-spacing: 1.6px; margin-bottom: 7px; }
+        .mp-title { margin: 0; color: var(--navy); font-family: Georgia, "Times New Roman", serif; font-size: 30px; line-height: 1.15; font-weight: 700; }
+        .mp-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+        .mp-rule { width: 72px; height: 2px; margin-top: 16px; position: relative; border-radius: 2px; background: linear-gradient(90deg, #38b6e8, rgba(42, 154, 203, 0)); }
+        .mp-rule::after { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; background: #38b6e8; transform: rotate(45deg); box-shadow: 0 0 8px rgba(56, 182, 232, .7); }
+        .mp-header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; }
+
+        /* profile card: light, white, indigo-to-sky accent on top */
+        .mp-root .mp-hero {
+          background: #fff; color: var(--ink);
+          border: 1px solid var(--line); border-radius: 14px;
+          padding: 28px 28px 26px;
+          box-shadow: 0 4px 18px rgba(20, 43, 62, .05);
+        }
+        .mp-root .mp-hero::before {
+          inset: 0 0 auto 0; width: auto; height: 3px; border-radius: 0;
+          background: linear-gradient(90deg, #2d358b, #2a9acb);
+          animation: none; z-index: 0;
+        }
+        .mp-root .mp-hero::after {
+          left: auto; right: -120px; bottom: auto; top: -140px;
+          width: 340px; height: 340px;
+          background: radial-gradient(circle, rgba(42, 154, 203, .08), transparent 65%);
+          animation: none;
+        }
+        .mp-root .mp-avatar-ring { background: conic-gradient(from 180deg, #2d358b, #2a9acb, transparent 55%, #2d358b); }
+        .mp-root .mp-avatar-ring-2 { border-color: rgba(42, 154, 203, .35); }
+        .mp-root .mp-avatar { background: #F1F5F9; border-color: #fff; box-shadow: 0 10px 24px rgba(20, 43, 62, .14); }
+        .mp-root .mp-avatar-edit {
+          background: linear-gradient(135deg, #2d358b, #2a9acb);
+          border-color: #fff; box-shadow: 0 4px 14px rgba(45, 53, 139, .35);
+        }
+        .mp-root .mp-avatar-edit:hover { box-shadow: 0 8px 22px rgba(45, 53, 139, .45); }
+        .mp-root .mp-hero-greeting { color: var(--gold); opacity: 1; font-size: 10px; letter-spacing: 1.6px; }
+        .mp-root .mp-hero-name { color: var(--navy); text-shadow: none; font-size: 26px; }
+        .mp-root .mp-hero-role {
+          background: rgba(42, 154, 203, .1); border-color: rgba(42, 154, 203, .3);
+          color: #1f7fae; backdrop-filter: none; box-shadow: none;
+        }
+        .mp-root .mp-hero-sub { color: var(--muted); }
+        .mp-root .mp-hero-sub strong { color: var(--ink); }
+        .mp-root .mp-hero-sub-sep { background: #CBD5E1; }
+
+        /* stat cards: same layout as Attendance (icon tile on the left) */
+        .mp-root .mp-stat {
+          display: flex; align-items: center; gap: 14px;
+          padding: 18px; border-radius: 12px;
+        }
+        .mp-root .mp-stat::before { display: none; }
+        .mp-root .mp-stat:hover { border-color: var(--line); }
+        .mp-root .mp-stat-icon { width: 46px; height: 46px; flex: 0 0 46px; border-radius: 11px; margin-bottom: 0; }
+        .mp-root .mp-stat-body { min-width: 0; }
+        .mp-root .mp-stat-label { font-size: 10px; letter-spacing: 1px; }
+        .mp-root .mp-stat-value { font-size: 22px; }
+
+        /* cards and card-head icon tiles */
+        .mp-root .mp-card { border-radius: 14px; box-shadow: 0 4px 18px rgba(20, 43, 62, .05); }
+        .mp-root .mp-card::before { background: linear-gradient(90deg, #2d358b, #2a9acb, #2d358b); background-size: 200% 100%; }
+        .mp-root .mp-card-title { font-size: 17px; }
+        .mp-root .mp-card-title .mp-icon-badge {
+          width: 42px; height: 42px; flex: 0 0 42px;
+          background: linear-gradient(135deg, #2d358b, #2a9acb);
+          color: #fff; box-shadow: 0 6px 16px rgba(45, 53, 139, .22);
+        }
+        @media (max-width: 720px) {
+          .mp-title { font-size: 24px; }
+          .mp-header-actions { width: 100%; }
+        }
       `}</style>
 
+      {crop && (
+        <ImageCropModal src={crop.src} fileName={crop.name} onCancel={closeCrop} onDone={handleCropDone} />
+      )}
       <div className="mp-root">
-        {/* ============ HERO CARD ============ */}
+        {/* ============ PAGE HEADER (same pattern as Attendance) ============ */}
+        <div className="mp-header">
+          <div>
+            <div className="mp-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
+            <h1 className="mp-title">My Profile</h1>
+            <p className="mp-subtitle">Your personal details, e-signature and documents in one place.</p>
+            <div className="mp-rule" />
+          </div>
+          <div className="mp-header-actions">
+            {!editing ? (
+              <ThemeButton variant="primary" size="md" icon={<Icon path={icons.edit} size={16} />}
+                onClick={() => setEditing(true)} text="Edit Profile" />
+            ) : (
+              <>
+                <ThemeButton variant="ghost" size="md" icon={<Icon path={icons.close} size={16} />}
+                  onClick={handleCancel}
+                  disabled={saving} text="Cancel" />
+                <ThemeButton variant="primary" size="md" icon={<Icon path={icons.save} size={16} />}
+                  onClick={handleSave}
+                  loading={saving} loadingText="Saving…" text="Save Changes" />
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* ============ PROFILE CARD ============ */}
         <div className="mp-hero">
-          <div className="mp-hero-grain" aria-hidden="true" />
-          <span className="mp-hero-sparkle s1" aria-hidden="true" />
-          <span className="mp-hero-sparkle s2" aria-hidden="true" />
-          <span className="mp-hero-sparkle s3" aria-hidden="true" />
-          <span className="mp-hero-sparkle s4" aria-hidden="true" />
 
           <div className="mp-hero-inner">
             <div className="mp-avatar-wrap">
               <div className="mp-avatar-ring" />
               <div className="mp-avatar-ring-2" />
               <div className="mp-avatar">
-                {previewImage ? (
-                  <img src={previewImage} alt="Profile" />
-                ) : (
-                  <span>{initials}</span>
-                )}
+                {/* no photo: default picture for the selected gender (male if none) */}
+                <img src={previewImage || defaultAvatar(formData?.gender || profile?.gender)} alt="Profile" />
               </div>
               {editing && (
                 <>
@@ -1105,76 +1279,54 @@ const handleDelete = async (filePath) => {
               </p>
             </div>
 
-            <div className="mp-hero-actions">
-              {!editing ? (
-                <button
-                  className="mp-btn mp-btn-primary"
-                  onClick={() => setEditing(true)}
-                >
-                  <Icon path={icons.edit} size={16} />
-                  Edit Profile
-                </button>
-              ) : (
-                <>
-                  <button
-                    className="mp-btn mp-btn-ghost"
-                    onClick={handleCancel}
-                    disabled={saving}
-                  >
-                    <Icon path={icons.close} size={16} />
-                    Cancel
-                  </button>
-                  <button
-                    className="mp-btn mp-btn-primary"
-                    onClick={handleSave}
-                    disabled={saving}
-                  >
-                    <Icon path={icons.save} size={16} />
-                    {saving ? 'Saving…' : 'Save Changes'}
-                  </button>
-                </>
-              )}
-            </div>
           </div>
         </div>
 
         {/* ============ STATS STRIP ============ */}
         <div className="mp-stats">
-          <div className="mp-stat" style={{ '--accent': '#C99A32', '--accent-bg': '#FCF5E7' }}>
+          <div className="mp-stat" style={{ '--accent': '#2d358b', '--accent-bg': 'rgba(45, 53, 139, .1)' }}>
             <div className="mp-stat-icon">
               <Icon path={icons.folder} size={18} />
             </div>
-            <div className="mp-stat-label">Folders</div>
-            <div className="mp-stat-value">{folders.length}</div>
-            <div className="mp-stat-hint">In this location</div>
+            <div className="mp-stat-body">
+              <div className="mp-stat-label">Folders</div>
+              <div className="mp-stat-value">{folders.length}</div>
+              <div className="mp-stat-hint">In this location</div>
+            </div>
           </div>
-          <div className="mp-stat" style={{ '--accent': '#2C6FB5', '--accent-bg': '#EAF2FB' }}>
+          <div className="mp-stat" style={{ '--accent': '#2a9acb', '--accent-bg': 'rgba(42, 154, 203, .12)' }}>
             <div className="mp-stat-icon">
               <Icon path={icons.file} size={18} />
             </div>
-            <div className="mp-stat-label">Files</div>
-            <div className="mp-stat-value">{fileItems.length}</div>
-            <div className="mp-stat-hint">Stored documents</div>
+            <div className="mp-stat-body">
+              <div className="mp-stat-label">Files</div>
+              <div className="mp-stat-value">{fileItems.length}</div>
+              <div className="mp-stat-hint">Stored documents</div>
+            </div>
           </div>
           <div className="mp-stat" style={{ '--accent': '#16A34A', '--accent-bg': '#DCFCE7' }}>
             <div className="mp-stat-icon">
               <Icon path={icons.download} size={18} />
             </div>
-            <div className="mp-stat-label">Total Size</div>
-            <div className="mp-stat-value" style={{ fontSize: 16 }}>
-              {formatSize(totalSize)}
+            <div className="mp-stat-body">
+              <div className="mp-stat-label">Total Size</div>
+              <div className="mp-stat-value" style={{ fontSize: 18 }}>
+                {formatSize(totalSize)}
+              </div>
+              <div className="mp-stat-hint">All files combined</div>
             </div>
-            <div className="mp-stat-hint">All files combined</div>
           </div>
-          <div className="mp-stat" style={{ '--accent': '#8B5CF6', '--accent-bg': '#EDE9FE' }}>
+          <div className="mp-stat" style={{ '--accent': '#C99A32', '--accent-bg': '#FCF5E7' }}>
             <div className="mp-stat-icon">
               <Icon path={icons.trending} size={18} />
             </div>
-            <div className="mp-stat-label">Employment</div>
-            <div className="mp-stat-value" style={{ fontSize: 14 }}>
-              {profile?.employment_status || 'PROBATION'}
+            <div className="mp-stat-body">
+              <div className="mp-stat-label">Employment</div>
+              <div className="mp-stat-value" style={{ fontSize: 15 }}>
+                {profile?.employment_status || 'PROBATION'}
+              </div>
+              <div className="mp-stat-hint">{profile?.year_of_joining || 'Current role'}</div>
             </div>
-            <div className="mp-stat-hint">{profile?.year_of_joining || 'Current role'}</div>
           </div>
         </div>
 
@@ -1222,7 +1374,7 @@ const handleDelete = async (filePath) => {
                 <span className="mp-label-icon"><Icon path={icons.user} size={11} /></span>
                 Gender
               </label>
-              <select
+              <ThemedSelect aria-label="Gender"
                 className="mp-select"
                 value={formData.gender || ''}
                 onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
@@ -1232,7 +1384,7 @@ const handleDelete = async (filePath) => {
                 <option value="MALE">Male</option>
                 <option value="FEMALE">Female</option>
                 <option value="OTHER">Other</option>
-              </select>
+              </ThemedSelect>
             </div>
             <div className="mp-field">
               <label className="mp-label">
@@ -1278,7 +1430,7 @@ const handleDelete = async (filePath) => {
                 <span className="mp-label-icon"><Icon path={icons.user} size={11} /></span>
                 Marital Status
               </label>
-              <select
+              <ThemedSelect aria-label="Marital status"
                 className="mp-select"
                 value={formData.marital_status || ''}
                 onChange={(e) => setFormData({ ...formData, marital_status: e.target.value })}
@@ -1289,14 +1441,14 @@ const handleDelete = async (filePath) => {
                 <option value="MARRIED">Married</option>
                 <option value="DIVORCED">Divorced</option>
                 <option value="WIDOWED">Widowed</option>
-              </select>
+              </ThemedSelect>
             </div>
             <div className="mp-field">
               <label className="mp-label">
                 <span className="mp-label-icon"><Icon path={icons.briefcase} size={11} /></span>
                 Qualification
               </label>
-              <select
+              <ThemedSelect aria-label="Qualification"
                 className="mp-select"
                 value={formData.qualification || ''}
                 onChange={(e) => setFormData({ ...formData, qualification: e.target.value })}
@@ -1309,7 +1461,7 @@ const handleDelete = async (filePath) => {
                 <option value="Certificate">Certificate</option>
                 <option value="12 Pass Out">12 Pass Out</option>
                 <option value="10 Pass Out">10 Pass Out</option>
-              </select>
+              </ThemedSelect>
             </div>
             <div className="mp-field mp-field-full">
               <label className="mp-label">
@@ -1336,6 +1488,40 @@ const handleDelete = async (filePath) => {
                 onChange={(e) => setFormData({ ...formData, permanent_address: e.target.value })}
                 disabled={!editing}
               />
+            </div>
+          </div>
+        </div>
+
+        {/* ============ E-SIGNATURE ============ */}
+        <div className="mp-card">
+          <div className="mp-card-head">
+            <h2 className="mp-card-title">
+              <span className="mp-icon-badge"><PenLine size={18} /></span>
+              <div>
+                E-Signature
+                <div className="mp-card-title-sub">
+                  Used on your leave forms. Without an upload, your name is signed in script.
+                </div>
+              </div>
+            </h2>
+          </div>
+          <div className="mp-sig">
+            <div className="mp-sig-preview">
+              <ESignature
+                name={`${profile?.first_name || ''} ${profile?.last_name || ''}`.trim() || localStorage.getItem('username') || ''}
+                src={profile?.e_signature}
+                role={profile?.e_signature ? 'Uploaded signature' : 'Typed signature (default)'}
+              />
+            </div>
+            <div className="mp-sig-actions">
+              <ThemeButton variant="soft" size="sm" icon={Upload} type="button" className="mp-sig-btn primary" onClick={() => signatureInputRef.current?.click()} loading={sigBusy}
+                text={profile?.e_signature ? 'Replace signature' : 'Upload signature'} />
+              {profile?.e_signature && (
+                <ThemeButton variant="soft-danger" size="sm" icon={Trash2} type="button" className="mp-sig-btn" onClick={removeSignature} disabled={sigBusy} text="Remove" />
+              )}
+              <div className="mp-sig-hint">PNG with a transparent or white background works best · max 2 MB</div>
+              <input ref={signatureInputRef} type="file" accept="image/png,image/jpeg,image/webp"
+                onChange={handleSignatureChange} style={{ display: 'none' }} />
             </div>
           </div>
         </div>
@@ -1372,7 +1558,7 @@ const handleDelete = async (filePath) => {
                 <span className="mp-label-icon"><Icon path={icons.trending} size={11} /></span>
                 Employment Status
               </label>
-              <select
+              <ThemedSelect aria-label="Employment status"
                 className="mp-select"
                 value={formData.employment_status || 'PROBATION'}
                 onChange={(e) => setFormData({ ...formData, employment_status: e.target.value })}
@@ -1381,7 +1567,7 @@ const handleDelete = async (filePath) => {
                 <option value="PROBATION">Probation</option>
                 <option value="INTERNSHIP">Internship</option>
                 <option value="REGULAR">Regular</option>
-              </select>
+              </ThemedSelect>
             </div>
             
             {/* FIXED: Year of Joining Input Type changed to Number */}
@@ -1447,10 +1633,7 @@ const handleDelete = async (filePath) => {
               </div>
             </h2>
             {currentPath && (
-              <button className="mp-btn mp-btn-soft" onClick={handleGoBack}>
-                <Icon path={icons.back} size={15} />
-                Back
-              </button>
+              <ThemeButton variant="soft-gold" size="md" icon={<Icon path={icons.back} size={15} />} className="mp-btn mp-btn-soft" onClick={handleGoBack} text="Back" />
             )}
           </div>
 
@@ -1484,10 +1667,7 @@ const handleDelete = async (filePath) => {
                   onKeyDown={(e) => e.key === 'Enter' && handleCreateFolder()}
                 />
               </div>
-              <button className="mp-btn mp-btn-primary" onClick={handleCreateFolder}>
-                <Icon path={icons.plus} size={15} />
-                Create
-              </button>
+              <ThemeButton variant="primary" size="md" icon={<Icon path={icons.plus} size={15} />} className="mp-btn mp-btn-primary" onClick={handleCreateFolder} text="Create" />
             </div>
 
             <div className="mp-toolbar-group">
@@ -1511,14 +1691,11 @@ const handleDelete = async (filePath) => {
                   />
                 </div>
               </div>
-              <button
+              <ThemeButton variant="primary" size="md" icon={<Icon path={icons.upload} size={15} />}
                 className="mp-btn mp-btn-primary"
                 onClick={handleUploadFile}
-                disabled={uploading || !selectedFile}
-              >
-                <Icon path={icons.upload} size={15} />
-                {uploading ? 'Uploading…' : 'Upload'}
-              </button>
+                disabled={!selectedFile}
+                loading={uploading} loadingText="Uploading…" text="Upload" />
             </div>
 
             <div />
@@ -1587,35 +1764,26 @@ const handleDelete = async (filePath) => {
                           <div className="mp-actions">
                             {!item.is_folder && (
                               <>
-                                <a
-                                  className="mp-icon-btn view"
+                                <ThemeButton
+                                  variant="soft" size="sm" icon={<Icon path={icons.eye} size={15} />}
                                   href={`${API_BASE_URL}/media/${item.path}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title="View"
-                                >
-                                  <Icon path={icons.eye} size={15} />
-                                </a>
-                                <a
-                                  className="mp-icon-btn down"
+                                  target="_blank" rel="noopener noreferrer"
+                                  title="View" aria-label={`View ${item.name}`}
+                                />
+                                <ThemeButton
+                                  variant="soft-success" size="sm" icon={<Icon path={icons.download} size={15} />}
                                   href={`${API_BASE_URL}/media/${item.path}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  download
-                                  title="Download"
-                                >
-                                  <Icon path={icons.download} size={15} />
-                                </a>
+                                  target="_blank" rel="noopener noreferrer" download
+                                  title="Download" aria-label={`Download ${item.name}`}
+                                />
                               </>
                             )}
                             {/* FIXED: Called handleDelete instead of handleDeleteItem */}
-                            <button
-                              className="mp-icon-btn del"
+                            <ThemeButton
+                              variant="soft-danger" size="sm" icon={<Icon path={icons.trash} size={15} />}
                               onClick={() => handleDelete(item.path)}
-                              title="Delete"
-                            >
-                              <Icon path={icons.trash} size={15} />
-                            </button>
+                              title="Delete" aria-label={`Delete ${item.name}`}
+                            />
                           </div>
                         </td>
                       </tr>

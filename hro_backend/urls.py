@@ -1,6 +1,12 @@
 ﻿from django.contrib import admin
 from django.urls import path, include
+# Token refresh: the frontend swaps the refresh token for a new access token when it expires
+from rest_framework_simplejwt.views import TokenRefreshView
+from django.conf import settings
+from django.conf.urls.static import static
 from employees.views import (
+    EmployeeDirectoryView, NotificationListView,
+    DispatchListCreateView, DispatchNextNumberView, DispatchDetailView, DispatchCheckNumberView,
     CustomLoginView,
     DocumentListView, DocumentCreateView, DocumentDeleteView,
     ProjectListView, ProjectCreateView, ProjectUpdateView, ProjectDeleteView,
@@ -15,6 +21,8 @@ from employees.views import (
     DepartmentListView, DepartmentCreateView, UpdateUserDepartmentView,MyProfileView,UserProfileFilesView,AdminViewUserFiles,DashboardStatsView,
     AdminAllLeaveBalancesView,AdjustLeaveBalanceView,
 )
+# Human Resource page: bulk leave balance upload (xlsx / csv) and its template
+from employees.hr_leave_import import HRLeaveBalanceImportView, HRLeaveBalanceTemplateView
 
 urlpatterns = [
     # --- Admin Interface ---
@@ -23,6 +31,8 @@ urlpatterns = [
 
     # --- Authentication & Password Management ---
     path('api/login/', CustomLoginView.as_view(), name='custom-login'),
+    # Renew the 60-minute access token with the refresh token saved at login
+    path('api/token/refresh/', TokenRefreshView.as_view(), name='token-refresh'),
     path('api/auth/send-otp/', SendOTPView.as_view(), name='send-otp'),
     path('api/auth/reset-password/', VerifyOTPResetPasswordView.as_view(), name='reset-password'),
     path('api/auth/change-password/', ChangePasswordView.as_view(), name='change-password'),
@@ -91,7 +101,16 @@ urlpatterns = [
     path('api/admin/users/<int:user_id>/files/', AdminViewUserFiles.as_view(), name='admin-view-user-files'),
     path('api/dashboard/stats/', DashboardStatsView.as_view(), name='dashboard-stats'),
     path('api/admin/leave-balances/', AdminAllLeaveBalancesView.as_view(), name='admin-leave-balances'),
+    path('api/employees/directory/', EmployeeDirectoryView.as_view(), name='employee-directory'),
+    path('api/notifications/', NotificationListView.as_view(), name='notifications'),
+    path('api/dispatches/', DispatchListCreateView.as_view(), name='dispatch-list'),
+    path('api/dispatches/next-number/', DispatchNextNumberView.as_view(), name='dispatch-next-number'),
+    path('api/dispatches/check-number/', DispatchCheckNumberView.as_view(), name='dispatch-check-number'),
+    path('api/dispatches/<int:pk>/', DispatchDetailView.as_view(), name='dispatch-detail'),
     path('api/admin/adjust-leave/', AdjustLeaveBalanceView.as_view(), name='adjust-leave'),
+    # Human Resource > Leave Management: preview/apply an uploaded balance sheet, download the template
+    path('api/hr/leave-balances/import/', HRLeaveBalanceImportView.as_view(), name='hr-leave-import'),
+    path('api/hr/leave-balances/template/', HRLeaveBalanceTemplateView.as_view(), name='hr-leave-template'),
 
     path('users/', EmployeeListView.as_view(), name='user-list'),
 
@@ -104,3 +123,7 @@ urlpatterns = [
     path('', include('chat.urls')),
     path('api/chat/', include('chat.urls')),
 ]
+
+# Serve uploaded files (profile photos, signatures, leave evidence, documents)
+# while developing. In production the web server (e.g. nginx) serves /media/.
+urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

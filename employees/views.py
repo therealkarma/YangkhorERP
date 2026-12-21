@@ -35,9 +35,13 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework.parsers import MultiPartParser, FormParser
+from django.db import transaction, IntegrityError
+from rest_framework.parsers import JSONParser
 
 # --- Local App Imports ---
 from .models import (
+    Dispatch,
+    Notification,
     EmployeeProfile,
     Document,
     Project,
@@ -107,6 +111,9 @@ def deduct_casual_leave_auto(employee, days, date_obj, reason_type):
     Creates an auto-approved Casual Leave application to deduct balance.
     Checks if a deduction already exists for this date to prevent duplicates.
     """
+    # Callers pass the Attendance's EmployeeProfile, but LeaveApplication.employee
+    # is a User; passing the profile made "set to Absent / Half Day" crash.
+    employee = getattr(employee, 'user', employee)
     if not LeaveApplication.objects.filter(
         employee=employee,
         start_date=date_obj,
@@ -122,6 +129,44 @@ def deduct_casual_leave_auto(employee, days, date_obj, reason_type):
             reason=f'Auto-deducted due to {reason_type} status on {date_obj}',
             status='APPROVED'
         )
+
+def employment_start_date(profile, today=None):
+    """When annual leave starts accruing: the profile's joining date (set in
+    My Profile / User Management) or, if missing, when the account was made."""
+    today = today or date.today()
+    if profile.year_of_joining:
+        return profile.year_of_joining
+    if profile.user.date_joined:
+        return profile.user.date_joined.date()
+    return today
+
+def _person_name(user):
+    return (f"{user.first_name} {user.last_name}".strip() or user.username) if user else ''
+
+
+def _leave_label(leave):
+    if leave.leave_type == 'OTHER' and leave.other_leave_type:
+        return leave.other_leave_type
+    return leave.get_leave_type_display()
+
+
+def _leave_span(leave):
+    fmt = lambda d: d.strftime('%d %b %Y') if hasattr(d, 'strftime') else str(d)
+    days = format(Decimal(str(leave.number_of_days)).normalize(), 'f') if leave.number_of_days is not None else ''
+    return f"{fmt(leave.start_date)} – {fmt(leave.end_date)} ({days} day{'s' if days != '1' else ''})"
+
+
+def notify(recipient, kind, title, message='', leave=None, actor=None):
+    """Create an in-app notification; never let it break the main action."""
+    if not recipient:
+        return None
+    try:
+        return Notification.objects.create(recipient=recipient, actor=actor, kind=kind,
+                                           title=title, message=message, leave=leave)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return None
 
 # --- AUDIT LOGGING HELPER ---
 def log_audit(user, action, model_name, object_id=None, changes=None, description="", request=None):
@@ -1334,10 +1379,7 @@ class LeaveBalanceView(APIView):
         print(f"--- LEAVE BALANCE CHECK FOR: {user.username} ---")
         
         # 1. Calculate Auto-Earned Leave based on Join Date
-        if not user.date_joined:
-            joined_date = today
-        else:
-            joined_date = user.date_joined.date()
+        joined_date = employment_start_date(profile, today)
             
         months_worked = (today.year - joined_date.year) * 12 + (today.month - joined_date.month)
         if months_worked < 0: 
@@ -1352,9 +1394,7 @@ class LeaveBalanceView(APIView):
         # Total Earned = Auto Calculated + Manual Adjustment
         total_earned = auto_earned + manual_adj
         
-        # Optional: Cap at 30 days. Remove this if you want adjustments to exceed 30.
-        if total_earned > Decimal('30'): 
-            total_earned = Decimal('30')
+        # No upper limit: annual leave keeps accumulating (company rule).
             
         print(f"Auto Earned: {auto_earned}")
         print(f"Manual Adjustment: {manual_adj}")
@@ -1395,6 +1435,8 @@ class LeaveBalanceView(APIView):
         
         # Casual Left = 10 (Fixed Limit) - Taken
         casual_left = Decimal('10') - casual_taken
+        # HR bulk leave upload: add the casual adjustment HR set on the Human Resource page
+        casual_left += profile.casual_leave_adjustment or Decimal('0')
         if casual_left < 0: casual_left = Decimal('0')
         
         # Paternity/Maternity Logic
@@ -1416,7 +1458,7 @@ class LeaveBalanceView(APIView):
                 'left': float(casual_left)
             },
             'annual': {
-                'limit': 30, 
+                'limit': None,  # no maximum: annual leave accumulates
                 'earned': float(total_earned), # Sends the TOTAL (Auto + Manual)
                 'taken': float(annual_taken),   # Sends the SUM of all approved annual leaves
                 'left': float(annual_left)      # Sends the remaining balance
@@ -1434,28 +1476,79 @@ class LeaveBalanceView(APIView):
                 'left': float(maternity_left)
             },
         }
+        # HR bulk leave upload: the casual allowance includes HR's adjustment (10 + adjustment)
+        data['casual']['limit'] = data['casual']['earned'] = float(Decimal('10') + (profile.casual_leave_adjustment or Decimal('0')))
         return Response(data)
 class LeaveApplicationCreateView(APIView):
+    """Leave Request and Approval Form: type, dates, reason, evidence and task handover."""
+    EVIDENCE_REQUIRED = ['MEDICAL', 'MATERNITY', 'PATERNITY']
+
     def post(self, request):
         user = request.user
         profile = user.profile
-        leave_type = request.data.get('leave_type')
-        start_date = request.data.get('start_date')
-        end_date = request.data.get('end_date')
-        number_of_days = request.data.get('number_of_days')
-        reason = request.data.get('reason', '')
+        data = request.data
+        leave_type = data.get('leave_type')
+        start_date = data.get('start_date')
+        end_date = data.get('end_date')
+        number_of_days = data.get('number_of_days')
+        reason = (data.get('reason') or '').strip()
         doc_file = request.FILES.get('document', None)
+        other_leave_type = (data.get('other_leave_type') or '').strip()
+        handover_id = data.get('handover_to') or None
+
+        valid_types = dict(LeaveApplication.LEAVE_TYPES)
+        if leave_type not in valid_types:
+            return Response({"error": "Please choose a type of leave."}, status=status.HTTP_400_BAD_REQUEST)
         if leave_type == 'MATERNITY' and profile.gender != 'FEMALE':
             return Response({"error": "Maternity leave is only for female employees."}, status=status.HTTP_400_BAD_REQUEST)
         if leave_type == 'PATERNITY' and profile.gender != 'MALE':
             return Response({"error": "Paternity leave is only for male employees."}, status=status.HTTP_400_BAD_REQUEST)
-        if leave_type in ['MEDICAL', 'MATERNITY', 'PATERNITY'] and not doc_file:
-            return Response({"error": f"Document upload is required for {leave_type} leave."}, status=status.HTTP_400_BAD_REQUEST)
+        if leave_type == 'OTHER' and not other_leave_type:
+            return Response({"error": "Please specify the type of leave."}, status=status.HTTP_400_BAD_REQUEST)
+        if leave_type in self.EVIDENCE_REQUIRED and not doc_file:
+            return Response({"error": f"Please attach evidence for {valid_types[leave_type]}."}, status=status.HTTP_400_BAD_REQUEST)
+        if not start_date or not end_date:
+            return Response({"error": "Start and end dates are required."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            leave = LeaveApplication.objects.create(employee=user, leave_type=leave_type, start_date=start_date, end_date=end_date, 
-            number_of_days=number_of_days, reason=reason, document=doc_file, status='PENDING')
-            
-            # LOG LEAVE CREATE
+            start = datetime.strptime(str(start_date), '%Y-%m-%d').date()
+            end = datetime.strptime(str(end_date), '%Y-%m-%d').date()
+        except ValueError:
+            return Response({"error": "Dates must be in YYYY-MM-DD format."}, status=status.HTTP_400_BAD_REQUEST)
+        if end < start:
+            return Response({"error": "End date cannot be before the start date."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            days = Decimal(str(number_of_days))
+        except (InvalidOperation, TypeError):
+            return Response({"error": "Total days must be a number."}, status=status.HTTP_400_BAD_REQUEST)
+        if days <= 0:
+            return Response({"error": "Total days must be more than 0."}, status=status.HTTP_400_BAD_REQUEST)
+        if not reason:
+            return Response({"error": "Please give a reason for the leave."}, status=status.HTTP_400_BAD_REQUEST)
+
+        handover_user = None
+        if handover_id:
+            try:
+                handover_user = User.objects.select_related('profile').get(pk=int(handover_id), is_active=True)
+            except (User.DoesNotExist, ValueError, TypeError):
+                return Response({"error": "The selected colleague for task handover was not found."}, status=status.HTTP_400_BAD_REQUEST)
+            if handover_user.pk == user.pk:
+                return Response({"error": "You cannot hand your tasks over to yourself."}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            return Response({"error": "Please choose who your tasks are handed over to."}, status=status.HTTP_400_BAD_REQUEST)
+
+        hp = getattr(handover_user, 'profile', None)
+        try:
+            leave = LeaveApplication.objects.create(
+                employee=user, leave_type=leave_type, start_date=start, end_date=end,
+                number_of_days=days, reason=reason, document=doc_file, status='PENDING',
+                addressed_to=(data.get('addressed_to') or 'HR & Admin').strip()[:120],
+                applicant_designation=profile.get_role_display(),
+                other_leave_type=other_leave_type[:120] if leave_type == 'OTHER' else '',
+                handover_to=handover_user,
+                handover_address=((data.get('handover_address') or '').strip() or (hp.present_address if hp else '') or '')[:255],
+                handover_phone=((data.get('handover_phone') or '').strip() or (hp.phone if hp else '') or '')[:20],
+            )
+
             log_audit(
                 user=request.user,
                 action='CREATE',
@@ -1464,7 +1557,15 @@ class LeaveApplicationCreateView(APIView):
                 description=f"Leave application for {leave_type} created",
                 request=request
             )
-            
+
+            label, span, me = _leave_label(leave), _leave_span(leave), _person_name(user)
+            notify(user, 'LEAVE_SUBMITTED', f"{label} request submitted",
+                   f"{span}. Tasks handed over to {_person_name(handover_user)}. Waiting for approval.",
+                   leave=leave, actor=user)
+            notify(handover_user, 'LEAVE_HANDOVER', f"{me} handed over tasks to you",
+                   f"{me} applied for {label.lower()}, {span}, and named you to take over their tasks.",
+                   leave=leave, actor=user)
+
             serializer = LeaveApplicationSerializer(leave)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except Exception as e:
@@ -1475,7 +1576,7 @@ class LeaveApplicationListView(APIView):
         user = request.user
         profile = user.profile
         if profile.role in ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD', 'SYSTEM_ANALYST']: leaves = LeaveApplication.objects.all().order_by('-created_at')
-        else: leaves = LeaveApplication.objects.filter(employee=user).order_by('-created_at')
+        else: leaves = LeaveApplication.objects.filter(Q(employee=user) | Q(handover_to=user)).order_by('-created_at')
         serializer = LeaveApplicationSerializer(leaves, many=True)
         return Response(serializer.data)
 
@@ -1505,6 +1606,19 @@ class LeaveApplicationUpdateView(APIView):
                 request=request
             )
             
+            if old_status != new_status:
+                label, span = _leave_label(leave), _leave_span(leave)
+                word = 'approved' if new_status == 'APPROVED' else 'not approved'
+                kind = 'LEAVE_APPROVED' if new_status == 'APPROVED' else 'LEAVE_REJECTED'
+                notify(leave.employee, kind, f"Your {label.lower()} was {word}",
+                       f"{span}. Decision by {_person_name(user)}.", leave=leave, actor=user)
+                if leave.handover_to_id:
+                    applicant = _person_name(leave.employee)
+                    msg = (f"You will take over {applicant}'s tasks, {span}."
+                           if new_status == 'APPROVED' else
+                           f"{applicant}'s {label.lower()} ({span}) was not approved, so no handover is needed.")
+                    notify(leave.handover_to, kind, f"{applicant}'s leave was {word}", msg, leave=leave, actor=user)
+
             serializer = LeaveApplicationSerializer(leave)
             return Response(serializer.data)
         except LeaveApplication.DoesNotExist:
@@ -1532,6 +1646,73 @@ class EmployeeListView(APIView):
                     'role': user.profile.role, 'gender': user.profile.gender
                 })
         return Response(data)
+
+class EmployeeDirectoryView(APIView):
+    """Active colleagues for pickers (e.g. "Task handed over to"): name, designation,
+    department, phone, address, photo and signature."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        profiles = (EmployeeProfile.objects.select_related('user', 'department')
+                    .filter(user__is_active=True).exclude(role='ADMIN')
+                    .order_by('user__first_name', 'user__last_name', 'user__username'))
+        data = []
+        for p in profiles:
+            u = p.user
+            data.append({
+                'id': u.id,
+                'username': u.username,
+                'name': _person_name(u),
+                'designation': p.get_role_display(),
+                'department': p.department.name if p.department else '',
+                'phone': p.phone or '',
+                'address': p.present_address or p.permanent_address or '',
+                'email': u.email or '',
+                'profile_picture': p.profile_picture.url if p.profile_picture else None,
+                'e_signature': p.e_signature.url if p.e_signature else None,
+                # avatar: default picture for the person's gender when there is no photo
+                'gender': p.gender,
+            })
+        return Response(data)
+
+
+class NotificationListView(APIView):
+    """GET: my latest notifications and unread count. POST: mark as read
+    ({"ids": [..]} or {"all": true})."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        qs = Notification.objects.filter(recipient=request.user).select_related('actor', 'leave')
+        items = []
+        for n in qs[:30]:
+            actor_profile = getattr(n.actor, 'profile', None) if n.actor else None
+            items.append({
+                'id': n.id,
+                'kind': n.kind,
+                'title': n.title,
+                'message': n.message,
+                'is_read': n.is_read,
+                'created_at': n.created_at.isoformat(),
+                'leave_id': n.leave_id,
+                'actor': {
+                    'name': _person_name(n.actor),
+                    'profile_picture': actor_profile.profile_picture.url if actor_profile and actor_profile.profile_picture else None,
+                } if n.actor else None,
+            })
+        unread = Notification.objects.filter(recipient=request.user, is_read=False).count()
+        return Response({'unread_count': unread, 'results': items})
+
+    def post(self, request):
+        qs = Notification.objects.filter(recipient=request.user, is_read=False)
+        if not request.data.get('all'):
+            ids = request.data.get('ids') or []
+            if not isinstance(ids, list):
+                return Response({"error": "ids must be a list"}, status=status.HTTP_400_BAD_REQUEST)
+            qs = qs.filter(id__in=ids)
+        updated = qs.update(is_read=True)
+        unread = Notification.objects.filter(recipient=request.user, is_read=False).count()
+        return Response({'updated': updated, 'unread_count': unread})
+
 
 class AttendanceDailyView(APIView):
     permission_classes = [IsAuthenticated]
@@ -1566,36 +1747,88 @@ class AttendanceDailyView(APIView):
                 'check_in_time': str(att.check_in_time) if att.check_in_time else None,
                 'ip_address': att.ip_address,
                 'remark': att.remark,
-                'date': att.date
+                'date': att.date,
+                # avatar: photo, or the default picture for the person's gender
+                'gender': profile.gender,
+                'profile_picture': profile.profile_picture.url if profile.profile_picture else None,
             })
         return Response(attendance_data)
 
+def _lan_ip():
+    """This machine's address on the local network (no packets are sent)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('10.255.255.255', 1))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def checkin_base_url(request):
+    """Base URL of the React app to encode in check-in QR codes.
+
+    A phone that scans the code must be able to open it, so "localhost" is
+    swapped for this PC's LAN address. Set FRONTEND_BASE_URL (env or settings)
+    to force a specific address, e.g. https://hro.yangkhor.com.
+    """
+    from urllib.parse import urlparse
+    configured = os.environ.get('FRONTEND_BASE_URL') or getattr(settings, 'FRONTEND_BASE_URL', '')
+    if configured:
+        return configured.rstrip('/')
+    origin = request.headers.get('Origin') or request.headers.get('Referer') or 'http://localhost:3000'
+    parsed = urlparse(origin)
+    scheme = parsed.scheme or 'http'
+    host = parsed.hostname or 'localhost'
+    if host in ('localhost', '127.0.0.1', '::1'):
+        host = _lan_ip() or host
+    port = f":{parsed.port}" if parsed.port else ''
+    return f"{scheme}://{host}{port}"
+
+
+def _qr_data_uri(text):
+    qr = qrcode.QRCode(version=1, box_size=10, border=4)
+    qr.add_data(text)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    buffer = io.BytesIO()
+    img.save(buffer, format="PNG")
+    return f"data:image/png;base64,{base64.b64encode(buffer.getvalue()).decode()}"
+
+
 class GetUserQRListView(APIView):
+    """Every tracked employee's personal check-in QR for a day (admin only:
+    anyone holding a token can check that employee in)."""
     permission_classes = [IsAuthenticated]
+
     def get(self, request):
+        if getattr(getattr(request.user, 'profile', None), 'role', None) != 'ADMIN':
+            return Response({"error": "Only admins can view employee QR codes."}, status=status.HTTP_403_FORBIDDEN)
         today = date.today()
         date_str = request.query_params.get('date', None)
         if date_str:
             try: today = datetime.strptime(date_str, '%Y-%m-%d').date()
             except ValueError: return Response({"error": "Invalid date format"}, status=status.HTTP_400_BAD_REQUEST)
-        users = User.objects.all()
+        base_url = checkin_base_url(request)
+        # Same people as the daily attendance list: everyone with a profile except admins.
+        profiles = (EmployeeProfile.objects.select_related('user')
+                    .exclude(role='ADMIN').order_by('user__first_name', 'user__username'))
         qr_data = []
-        BASE_URL = "http://localhost:3000" 
-        # BASE_URL = "http://172.30.20.3"  # Replace with your actual base URL
-        for user in users:
+        for profile in profiles:
+            user = profile.user
             token_obj, created = DailyCheckInToken.objects.get_or_create(user=user, date=today, defaults={'token': uuid.uuid4()})
-            checkin_url = f"{BASE_URL}/checkin?token={token_obj.token}"
-            qr = qrcode.QRCode(version=1, box_size=10, border=5)
-            qr.add_data(checkin_url)
-            qr.make(fit=True)
-            img = qr.make_image(fill_color="black", back_color="white")
-            buffer = io.BytesIO()
-            img.save(buffer, format="PNG")
-            img_str = base64.b64encode(buffer.getvalue()).decode()
+            checkin_url = f"{base_url}/checkin?token={token_obj.token}"
             qr_data.append({
-                'user_id': user.id, 'name': f"{user.first_name} {user.last_name}",
-                'email': user.email, 'qr_code': f"data:image/png;base64,{img_str}",
-                'token': str(token_obj.token)
+                'user_id': user.id,
+                'name': f"{user.first_name} {user.last_name}".strip() or user.username,
+                'username': user.username,
+                'email': user.email,
+                'qr_code': _qr_data_uri(checkin_url),
+                'checkin_url': checkin_url,
+                'token': str(token_obj.token),
+                'date': str(today),
             })
         return Response(qr_data)
 
@@ -1706,17 +1939,10 @@ class MyQRCodeView(APIView):
             date=today,
             defaults={'token': uuid.uuid4()}
         )
-        checkin_url = f"http://localhost:3000/checkin?token={token_obj.token}"
-        # checkin_url = f"http://172.30.20.3/checkin?token={token_obj.token}"
-        qr = qrcode.QRCode(version=1, box_size=10, border=5)
-        qr.add_data(checkin_url)
-        qr.make(fit=True)
-        img = qr.make_image(fill_color="black", back_color="white")
-        buffer = io.BytesIO()
-        img.save(buffer, format="PNG")
-        img_str = base64.b64encode(buffer.getvalue()).decode()
+        checkin_url = f"{checkin_base_url(request)}/checkin?token={token_obj.token}"
         return Response({
-            'qr_code': f"data:image/png;base64,{img_str}",
+            'qr_code': _qr_data_uri(checkin_url),
+            'checkin_url': checkin_url,
             'date': str(today),
             'message': 'Scan this code to Check In'
         })
@@ -1948,12 +2174,40 @@ class MyProfileView(APIView):
                 'current_experience_years': str(profile.current_experience_years) if profile.current_experience_years else None,
                 'employment_status': profile.employment_status,
                 'profile_picture': profile.profile_picture.url if profile.profile_picture else None,
+                'e_signature': profile.e_signature.url if profile.e_signature else None,
+                'designation': profile.get_role_display(),
                 'present_address': profile.present_address or None,
                 'permanent_address': profile.permanent_address or None,
             }
             return Response(data)
         except Exception as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def patch(self, request):
+        """Update only the uploaded images (photo / e-signature), leaving every other field as is."""
+        profile = request.user.profile
+        changed = []
+        if 'profile_picture' in request.FILES:
+            profile.profile_picture = request.FILES['profile_picture']; changed.append('profile_picture')
+        if 'e_signature' in request.FILES:
+            sig = request.FILES['e_signature']
+            if sig.size > 2 * 1024 * 1024:
+                return Response({"error": "Signature image must be 2 MB or smaller."}, status=status.HTTP_400_BAD_REQUEST)
+            profile.e_signature = sig; changed.append('e_signature')
+        elif str(request.data.get('remove_e_signature', '')).lower() in ('1', 'true'):
+            profile.e_signature = None; changed.append('e_signature')
+        if not changed:
+            return Response({"error": "Nothing to update."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            profile.save(update_fields=changed)
+        except Exception as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        log_audit(user=request.user, action='UPDATE', model_name='EmployeeProfile', object_id=profile.id,
+                  description=f"User {request.user.username} updated {', '.join(changed)}", request=request)
+        return Response({
+            'profile_picture': profile.profile_picture.url if profile.profile_picture else None,
+            'e_signature': profile.e_signature.url if profile.e_signature else None,
+        })
 
     def put(self, request):
         """ Update current user's profile (including picture) """
@@ -1962,6 +2216,10 @@ class MyProfileView(APIView):
             profile = user.profile
             if 'profile_picture' in request.FILES:
                 profile.profile_picture = request.FILES['profile_picture']
+            if 'e_signature' in request.FILES:
+                profile.e_signature = request.FILES['e_signature']
+            elif str(request.data.get('remove_e_signature', '')).lower() in ('1', 'true'):
+                profile.e_signature = None
             user.first_name = request.data.get('first_name', user.first_name)
             user.last_name = request.data.get('last_name', user.last_name)
             user.email = request.data.get('email', user.email)
@@ -2251,64 +2509,90 @@ class DashboardStatsView(APIView):
         })
 
 class AdminAllLeaveBalancesView(APIView):
+    """Staff leave report: one row per employee, with the columns of the
+    monthly "All Staff Report" (ID, contact, designation, gender, annual /
+    casual availed and balance, medical) plus accrual details."""
     permission_classes = [IsAuthenticated]
+
+    CASUAL_LIMIT = Decimal('10')
 
     def get(self, request):
         user_profile = request.user.profile
-        
+
         if user_profile.role not in ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD']:
             return Response({"error": "Permission denied"}, status=status.HTTP_403_FORBIDDEN)
 
         today = date.today()
-        employees = EmployeeProfile.objects.all().select_related('user')  # Exclude Admins from leave balance view
-        
+        employees = (EmployeeProfile.objects.select_related('user', 'department')
+                     .exclude(role='ADMIN')  # system accounts are not staff
+                     .order_by('user__first_name', 'user__username'))
+
+        # Approved days per (user, leave type) in one query.
+        availed = {}
+        rows = (LeaveApplication.objects.filter(status='APPROVED')
+                .values('employee_id', 'leave_type').annotate(days=Sum('number_of_days')))
+        for r in rows:
+            availed[(r['employee_id'], r['leave_type'])] = r['days'] or Decimal('0')
+
+        def taken(user_id, leave_type):
+            return Decimal(str(availed.get((user_id, leave_type), 0)))
+
         data = []
         for emp in employees:
             user = emp.user
-            
-            # 1. Calculate Automatic Earned
-            joined_date = user.date_joined.date() if user.date_joined else today
-            months_worked = (today.year - joined_date.year) * 12 + (today.month - joined_date.month)
-            if months_worked < 0: months_worked = 0
-            
+
+            # Accrual: 2.5 days per month worked, plus any manual adjustment.
+            joined_date = employment_start_date(emp, today)
+            months_worked = max(0, (today.year - joined_date.year) * 12 + (today.month - joined_date.month))
             auto_earned = Decimal(months_worked) * Decimal('2.5')
-            if auto_earned > Decimal('30'): auto_earned = Decimal('30')
-            
-            # 2. Add Manual Adjustment
-            manual_adj = emp.annual_leave_adjustment if emp.annual_leave_adjustment else Decimal('0')
-            total_earned = auto_earned + manual_adj
-            
-            # Cap at 30 if needed, or allow exceeding? Let's cap at 30 for consistency.
-            # If you want to allow exceeding 30 via adjustment, remove this line.
-            if total_earned > Decimal('30'): total_earned = Decimal('30') 
-            
-            # 3. Get Taken Leaves
-            approved_leaves = LeaveApplication.objects.filter(employee=user, status='APPROVED')
-            annual_taken = sum([l.number_of_days for l in approved_leaves if l.leave_type == 'ANNUAL']) or Decimal('0')
-            casual_taken = sum([l.number_of_days for l in approved_leaves if l.leave_type == 'CASUAL']) or Decimal('0')
-            
-            if not isinstance(annual_taken, Decimal): annual_taken = Decimal(str(annual_taken))
-            if not isinstance(casual_taken, Decimal): casual_taken = Decimal(str(casual_taken))
-            
-            annual_left = total_earned - annual_taken
-            if annual_left < 0: annual_left = Decimal('0')
-            
-            casual_left = Decimal('10') - casual_taken
-            if casual_left < 0: casual_left = Decimal('0')
+            manual_adj = emp.annual_leave_adjustment or Decimal('0')
+            total_earned = auto_earned + manual_adj  # no maximum: annual leave accumulates
+
+            annual_taken = taken(user.id, 'ANNUAL')
+            casual_taken = taken(user.id, 'CASUAL')
+            medical_taken = taken(user.id, 'MEDICAL')
+            other_taken = (taken(user.id, 'MATERNITY') + taken(user.id, 'PATERNITY')
+                           + taken(user.id, 'BEREAVEMENT'))
+
+            # Signed balances, like the report: negative means overdrawn.
+            annual_balance = total_earned - annual_taken
+            casual_balance = self.CASUAL_LIMIT - casual_taken
+            # HR bulk leave upload: casual allowance for this person = 10 + HR's adjustment
+            casual_adj = emp.casual_leave_adjustment or Decimal('0')
+            casual_balance += casual_adj
 
             data.append({
                 'id': user.id,
-                'name': f"{user.first_name} {user.last_name}",
+                'employee_id': emp.cid_number or '',
+                'name': f"{user.first_name} {user.last_name}".strip() or user.username,
                 'username': user.username,
+                'contact': emp.phone or '',
+                'email': user.email or emp.email or '',
+                'designation': emp.get_role_display(),
+                'gender': emp.get_gender_display() if emp.gender else '',
                 'department': emp.department.name if emp.department else 'Unassigned',
-                'annual_earned': float(total_earned), # Now includes adjustment
-                'annual_auto_earned': float(auto_earned), # For display/reference
-                'annual_adjustment': float(manual_adj),   # Current adjustment value
+                'joined_on': str(joined_date),
+                'months_worked': months_worked,
+                # Annual
+                'annual_earned': float(total_earned),      # accumulated (auto + adjustment)
+                'annual_auto_earned': float(auto_earned),
+                'annual_adjustment': float(manual_adj),
                 'annual_taken': float(annual_taken),
-                'annual_left': float(annual_left),
-                'casual_left': float(casual_left),
+                'annual_balance': float(annual_balance),
+                'annual_left': float(max(annual_balance, Decimal('0'))),
+                # Casual
+                # HR bulk leave upload: "Provided" now includes HR's casual adjustment
+                'casual_limit': float(self.CASUAL_LIMIT + casual_adj),
+                'casual_adjustment': float(casual_adj),
+                'casual_taken': float(casual_taken),
+                'casual_balance': float(casual_balance),
+                'casual_left': float(max(casual_balance, Decimal('0'))),
+                # Others
+                'medical_taken': float(medical_taken),
+                'other_taken': float(other_taken),
+                'total_taken': float(annual_taken + casual_taken + medical_taken + other_taken),
             })
-            
+
         return Response(data)
 
 class AdjustLeaveBalanceView(APIView):
@@ -2415,3 +2699,310 @@ class AuditLogListView(APIView):
             })
             
         return Response(data)
+
+
+
+# =====================================================================
+# DISPATCH REGISTER
+# =====================================================================
+DISPATCH_MANAGER_ROLES = ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD']
+DISPATCH_FILE_TYPES = ('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.jpg', '.jpeg', '.png')
+DISPATCH_MAX_FILE = 10 * 1024 * 1024
+
+
+def _is_dispatch_manager(user):
+    if user.is_superuser:
+        return True
+    profile = getattr(user, 'profile', None)
+    return bool(profile and profile.role in DISPATCH_MANAGER_ROLES)
+
+
+def _can_edit_dispatch(user, dispatch):
+    return _is_dispatch_manager(user) or (dispatch.uploaded_by_id == user.id)
+
+
+def _dispatch_dict(d, user):
+    by = d.uploaded_by
+    return {
+        'id': d.id,
+        'dispatch_number': d.dispatch_number,
+        'year': d.year,
+        'sequence': d.sequence,
+        'details': d.details,
+        'dispatch_date': d.dispatch_date.isoformat() if d.dispatch_date else None,
+        'file': d.file.url if d.file else None,
+        'file_name': os.path.basename(d.file.name) if d.file else None,
+        'uploaded_by': {
+            'id': by.id,
+            'name': _person_name(by),
+            'email': by.email,
+        } if by else None,
+        'uploaded_by_email': d.uploaded_by_email,
+        'created_at': d.created_at.isoformat() if d.created_at else None,
+        'can_edit': _can_edit_dispatch(user, d),
+        'can_delete': _is_dispatch_manager(user),
+    }
+
+
+def _dispatch_file_error(f):
+    if not f:
+        return None
+    if not f.name.lower().endswith(DISPATCH_FILE_TYPES):
+        return 'File must be a PDF, Word, Excel or image file.'
+    if f.size > DISPATCH_MAX_FILE:
+        return 'File is larger than 10 MB.'
+    return None
+
+
+def _parse_dispatch_date(value):
+    if not value:
+        return None, None
+    try:
+        return datetime.strptime(str(value)[:10], '%Y-%m-%d').date(), None
+    except ValueError:
+        return None, 'Dispatch date must be a valid date (YYYY-MM-DD).'
+
+
+DISPATCH_NUMBER_RE = re.compile(r'^\s*yangkhor\s*/\s*(\d{4})\s*/\s*(\d{1,6})\s*$', re.I)
+
+
+def _parse_dispatch_number(raw):
+    """'yangkhor / 2026 / 305' -> ('YangKhor/2026/305', 2026, 305, None)."""
+    m = DISPATCH_NUMBER_RE.match(str(raw or ''))
+    if not m:
+        return None, None, None, 'Dispatch number must look like YangKhor/2026/305.'
+    year, digits = int(m.group(1)), m.group(2)
+    if not 2000 <= year <= 2099:
+        return None, None, None, 'The year in the dispatch number must be between 2000 and 2099.'
+    if int(digits) == 0:
+        return None, None, None, 'The last part of the dispatch number must be 1 or more.'
+    return f"{Dispatch.PREFIX}/{year}/{digits}", year, int(digits), None
+
+
+def _dispatch_clash(number, year, seq, exclude_pk=None):
+    """The existing dispatch using this number (YangKhor/2025/001 and /0001 count as the same)."""
+    qs = Dispatch.objects.filter(Q(dispatch_number__iexact=number) | Q(year=year, sequence=seq))
+    if exclude_pk:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.first()
+
+
+def _clash_response(clash):
+    year, seq = Dispatch.next_number(timezone.localdate().year)
+    when = clash.dispatch_date.strftime('%d %b %Y') if clash.dispatch_date else 'no date'
+    about = (clash.details or 'no details').strip().splitlines()[0][:80]
+    return Response({
+        'error': f'{clash.dispatch_number} is already used ({about}, {when}). Please use a different number.',
+        'code': 'duplicate',
+        'existing': {'id': clash.id, 'dispatch_number': clash.dispatch_number},
+        'next_number': Dispatch.format_number(year, seq),
+    }, status=409)
+
+
+class DispatchCheckNumberView(APIView):
+    """Live check while typing: is this number well-formed and free?"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        number, year, seq, err = _parse_dispatch_number(request.query_params.get('number'))
+        if err:
+            return Response({'valid': False, 'available': False, 'message': err})
+        exclude = request.query_params.get('exclude')
+        clash = _dispatch_clash(number, year, seq, int(exclude) if exclude and exclude.isdigit() else None)
+        if clash:
+            return Response({'valid': True, 'available': False, 'normalized': number,
+                             'message': f'{clash.dispatch_number} already exists.',
+                             'existing': {'id': clash.id, 'dispatch_number': clash.dispatch_number}})
+        return Response({'valid': True, 'available': True, 'normalized': number, 'message': ''})
+
+
+class DispatchNextNumberView(APIView):
+    """Preview of the number the next dispatch will get."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        year, seq = Dispatch.next_number(timezone.localdate().year)
+        return Response({'dispatch_number': Dispatch.format_number(year, seq),
+                         'year': year, 'sequence': seq})
+
+
+class DispatchListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request):
+        qs = Dispatch.objects.select_related('uploaded_by', 'uploaded_by__profile')
+        search = (request.query_params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(Q(dispatch_number__icontains=search) | Q(details__icontains=search)
+                           | Q(uploaded_by_email__icontains=search)
+                           | Q(uploaded_by__first_name__icontains=search)
+                           | Q(uploaded_by__last_name__icontains=search)
+                           | Q(uploaded_by__username__icontains=search))
+        year = request.query_params.get('year')
+        if year and year.isdigit():
+            qs = qs.filter(year=int(year))
+        if request.query_params.get('mine') in ('1', 'true'):
+            qs = qs.filter(uploaded_by=request.user)
+
+        try:
+            page_size = max(1, min(int(request.query_params.get('page_size', 15)), 100))
+        except ValueError:
+            page_size = 15
+        total = qs.count()
+        total_pages = max(1, -(-total // page_size))
+        try:
+            page = int(request.query_params.get('page', 1))
+        except ValueError:
+            page = 1
+        page = max(1, min(page, total_pages))
+        start = (page - 1) * page_size
+        rows = qs[start:start + page_size]
+
+        this_year = timezone.localdate().year
+        next_year, next_seq = Dispatch.next_number(this_year)
+        return Response({
+            'count': total,
+            'page': page,
+            'page_size': page_size,
+            'total_pages': total_pages,
+            'results': [_dispatch_dict(d, request.user) for d in rows],
+            'years': list(Dispatch.objects.order_by('-year').values_list('year', flat=True).distinct()),
+            'stats': {
+                'total': Dispatch.objects.count(),
+                'this_year': Dispatch.objects.filter(year=this_year).count(),
+                'mine': Dispatch.objects.filter(uploaded_by=request.user).count(),
+                'next_number': Dispatch.format_number(next_year, next_seq),
+            },
+            'can_manage': _is_dispatch_manager(request.user),
+        })
+
+    def post(self, request):
+        details = (request.data.get('details') or '').strip()
+        if not details:
+            return Response({'error': 'Please describe what is being dispatched.'}, status=400)
+        if len(details) > 2000:
+            return Response({'error': 'Details must be 2000 characters or fewer.'}, status=400)
+        dispatch_date, err = _parse_dispatch_date(request.data.get('dispatch_date'))
+        if err:
+            return Response({'error': err}, status=400)
+        f = request.FILES.get('file')
+        err = _dispatch_file_error(f)
+        if err:
+            return Response({'error': err}, status=400)
+
+        raw_number = (request.data.get('dispatch_number') or '').strip()
+        if raw_number:
+            number, year, seq, err = _parse_dispatch_number(raw_number)
+            if err:
+                return Response({'error': err, 'code': 'invalid_number'}, status=400)
+            clash = _dispatch_clash(number, year, seq)
+            if clash:
+                return _clash_response(clash)
+            try:
+                with transaction.atomic():
+                    d = Dispatch.objects.create(
+                        dispatch_number=number, year=year, sequence=seq,
+                        details=details, dispatch_date=dispatch_date or timezone.localdate(),
+                        file=f, uploaded_by=request.user, uploaded_by_email=request.user.email or '',
+                    )
+            except IntegrityError:  # saved by someone else a moment ago
+                clash = _dispatch_clash(number, year, seq)
+                return _clash_response(clash) if clash else Response({'error': 'Could not save. Please try again.'}, status=409)
+            log_audit(request.user, 'CREATE', 'Dispatch', d.id, description=f'Created {d.dispatch_number}', request=request)
+            return Response(_dispatch_dict(d, request.user), status=201)
+
+        year = timezone.localdate().year
+        for _ in range(5):  # another user may take the same number at the same moment
+            try:
+                with transaction.atomic():
+                    year, seq = Dispatch.next_number(year)
+                    d = Dispatch.objects.create(
+                        dispatch_number=Dispatch.format_number(year, seq), year=year, sequence=seq,
+                        details=details, dispatch_date=dispatch_date or timezone.localdate(),
+                        file=f, uploaded_by=request.user, uploaded_by_email=request.user.email or '',
+                    )
+                break
+            except IntegrityError:
+                continue
+        else:
+            return Response({'error': 'Could not reserve a dispatch number. Please try again.'}, status=409)
+
+        log_audit(request.user, 'CREATE', 'Dispatch', d.id, description=f'Created {d.dispatch_number}', request=request)
+        return Response(_dispatch_dict(d, request.user), status=201)
+
+
+class DispatchDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def _get(self, pk):
+        return Dispatch.objects.select_related('uploaded_by', 'uploaded_by__profile').filter(pk=pk).first()
+
+    def get(self, request, pk):
+        d = self._get(pk)
+        if not d:
+            return Response({'error': 'Dispatch not found.'}, status=404)
+        return Response(_dispatch_dict(d, request.user))
+
+    def patch(self, request, pk):
+        d = self._get(pk)
+        if not d:
+            return Response({'error': 'Dispatch not found.'}, status=404)
+        if not _can_edit_dispatch(request.user, d):
+            return Response({'error': 'Only the sender or HR/management can edit this dispatch.'}, status=403)
+
+        raw_number = (request.data.get('dispatch_number') or '').strip()
+        if raw_number:
+            number, year, seq, err = _parse_dispatch_number(raw_number)
+            if err:
+                return Response({'error': err, 'code': 'invalid_number'}, status=400)
+            if number != d.dispatch_number:
+                clash = _dispatch_clash(number, year, seq, exclude_pk=d.pk)
+                if clash:
+                    return _clash_response(clash)
+                d.dispatch_number, d.year, d.sequence = number, year, seq
+        if 'details' in request.data:
+            details = (request.data.get('details') or '').strip()
+            if not details:
+                return Response({'error': 'Details cannot be empty.'}, status=400)
+            if len(details) > 2000:
+                return Response({'error': 'Details must be 2000 characters or fewer.'}, status=400)
+            d.details = details
+        if 'dispatch_date' in request.data:
+            dispatch_date, err = _parse_dispatch_date(request.data.get('dispatch_date'))
+            if err:
+                return Response({'error': err}, status=400)
+            d.dispatch_date = dispatch_date
+        f = request.FILES.get('file')
+        if f:
+            err = _dispatch_file_error(f)
+            if err:
+                return Response({'error': err}, status=400)
+            if d.file:
+                d.file.delete(save=False)
+            d.file = f
+        elif str(request.data.get('remove_file', '')).lower() in ('1', 'true') and d.file:
+            d.file.delete(save=False)
+            d.file = None
+        try:
+            with transaction.atomic():
+                d.save()
+        except IntegrityError:
+            clash = _dispatch_clash(d.dispatch_number, d.year, d.sequence, exclude_pk=d.pk)
+            return _clash_response(clash) if clash else Response({'error': 'Could not save. Please try again.'}, status=409)
+        log_audit(request.user, 'UPDATE', 'Dispatch', d.id, description=f'Updated {d.dispatch_number}', request=request)
+        return Response(_dispatch_dict(d, request.user))
+
+    def delete(self, request, pk):
+        d = self._get(pk)
+        if not d:
+            return Response({'error': 'Dispatch not found.'}, status=404)
+        if not _is_dispatch_manager(request.user):
+            return Response({'error': 'Only HR/management can delete dispatches.'}, status=403)
+        number = d.dispatch_number
+        if d.file:
+            d.file.delete(save=False)
+        d.delete()
+        log_audit(request.user, 'DELETE', 'Dispatch', pk, description=f'Deleted {number}', request=request)
+        return Response(status=204)

@@ -46,7 +46,7 @@
 //       setMessage('');
 
 //       try {
-//         const res = await axios.post('http://127.0.0.1:8000/api/attendance/validate-checkin/', {
+//         const res = await axios.post(`${API_ORIGIN}/api/attendance/validate-checkin/`, {
 //           token: token,
 //           device_id: deviceId
 //         });
@@ -148,6 +148,9 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { v4 as uuidv4 } from 'uuid'; // Make sure to run: npm install uuid
+import { API_ORIGIN } from '../config';
+import { CheckCircle2, Fingerprint, Home } from 'lucide-react';
+import ThemeButton from './ThemeButton';
 
 const QRCheckIn = () => {
   const [searchParams] = useSearchParams();
@@ -196,7 +199,7 @@ const QRCheckIn = () => {
     setMessage(null);
 
     try {
-      const res = await axios.post('http://127.0.0.1:8000/api/attendance/validate-checkin/', {
+      const res = await axios.post(`${API_ORIGIN}/api/attendance/validate-checkin/`, {
         token: token,
         device_id: deviceId
       });
@@ -230,7 +233,7 @@ const QRCheckIn = () => {
         <div style={{ backgroundColor: 'white', padding: '40px', borderRadius: '12px', textAlign: 'center', maxWidth: '400px' }}>
           <h2 style={{ color: '#ff4d4f' }}>Invalid Link</h2>
           <p>Please scan your personal QR code from the Admin Attendance Dashboard.</p>
-          <button onClick={() => navigate('/')} style={{ marginTop: '20px', padding: '10px 20px', backgroundColor: '#1890ff', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Back to Home</button>
+          <ThemeButton icon={Home} text="Back to Home" onClick={() => navigate('/')} style={{ marginTop: 20 }} />
         </div>
       </div>
     );
@@ -260,24 +263,13 @@ const QRCheckIn = () => {
         )}
 
         <form onSubmit={handleCheckIn}>
-          <button 
-            type="submit" 
-            disabled={loading || scanCount >= 2} 
-            style={{ 
-              width: '100%', 
-              padding: '15px', 
-              backgroundColor: (loading || scanCount >= 2) ? '#ccc' : '#1890ff', 
-              color: 'white', 
-              border: 'none', 
-              borderRadius: '8px', 
-              fontSize: '18px', 
-              cursor: 'pointer',
-              fontWeight: 'bold',
-              transition: 'background 0.3s'
-            }}
-          >
-            {loading ? 'Processing...' : (scanCount >= 2 ? 'Completed' : 'Confirm Check In/Out')}
-          </button>
+          <ThemeButton
+            type="submit" size="lg" fullWidth
+            icon={scanCount >= 2 ? CheckCircle2 : Fingerprint}
+            text={scanCount >= 2 ? 'Completed' : 'Confirm Check In/Out'}
+            loading={loading} loadingText="Processing..."
+            disabled={scanCount >= 2}
+          />
         </form>
         
         <div style={{ textAlign: 'center', marginTop: '20px' }}>

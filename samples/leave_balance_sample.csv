@@ -1,0 +1,3 @@
+﻿username,employee_id,name,email,department,designation,casual_leave_balance,annual_leave_balance
+developer,11993330413,developer dorji,developer@yangkhor.com,,Developer,8,15.5
+test.employee,,Test Employee,test.employee@example.com,,Developer,10,6.5

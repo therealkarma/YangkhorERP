@@ -1,7 +1,10 @@
+import { appConfirm } from './AppDialog';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import ThemeButton from './ThemeButton';
 
-const API_BASE_URL = 'http://127.0.0.1:8000';
+const API_BASE_URL = API_ORIGIN;
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -177,7 +180,7 @@ const DocumentUpload = () => {
   };
 
   const deleteDocument = async (id, name) => {
-    if (!window.confirm(`Delete "${name}"?`)) return;
+    if (!(await appConfirm({ tone: 'danger', title: 'Delete document?', message: `"${name}" will be permanently removed.`, confirmText: 'Delete' }))) return;
     try {
       await axios.delete(`${API_BASE_URL}/api/documents/${id}/delete/`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}` },
@@ -281,15 +284,8 @@ const DocumentUpload = () => {
           font-size: 30px; line-height: 1.15; font-weight: 700;
         }
         .du-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-        .du-rule {
-          width: 54px; height: 3px; background: var(--gold);
-          margin-top: 16px; position: relative;
-        }
-        .du-rule::after {
-          content: ""; position: absolute; right: -6px; top: -3px;
-          width: 8px; height: 8px; border: 1px solid var(--gold);
-          transform: rotate(45deg);
-        }
+        .du-rule { width: 72px; height: 2px; margin-top: 16px; position: relative; border-radius: 2px; background: linear-gradient(90deg, #38b6e8, rgba(42, 154, 203, 0)); }
+        .du-rule::after { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; background: #38b6e8; transform: rotate(45deg); box-shadow: 0 0 8px rgba(56, 182, 232, .7); }
 
         /* STATS */
         .du-stats {
@@ -869,7 +865,7 @@ const DocumentUpload = () => {
         {/* ============ HEADER ============ */}
         <div className="du-header">
           <div>
-            <div className="du-eyebrow">YANGKHOR HUMAN RESOURCE OFFICE</div>
+            <div className="du-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
             <h1 className="du-title">Document Library</h1>
             <p className="du-subtitle">
               Organize, upload and preview files across your organisation.
@@ -931,18 +927,11 @@ const DocumentUpload = () => {
           </div>
 
           <div className="du-breadcrumb-actions">
-            <button
+            <ThemeButton variant="ghost" size="sm" icon={<Icon path={icons.back} size={14} />}
               className="du-back-btn"
               onClick={navigateUp}
-              disabled={breadcrumb.length <= 1}
-            >
-              <Icon path={icons.back} size={14} />
-              Up
-            </button>
-            <button className="du-back-btn" onClick={fetchDocuments}>
-              <Icon path={icons.refresh} size={14} />
-              Refresh
-            </button>
+              disabled={breadcrumb.length <= 1} text="Up" />
+            <ThemeButton variant="ghost" size="sm" icon={<Icon path={icons.refresh} size={14} />} className="du-back-btn" onClick={fetchDocuments} text="Refresh" />
           </div>
         </div>
 
@@ -961,14 +950,12 @@ const DocumentUpload = () => {
                 style={{ width: 200 }}
               />
             </div>
-            <button
+            <ThemeButton variant="soft-gold" size="md" icon={<Icon path={icons.plus} size={15} />}
               className="du-btn du-btn-soft"
               onClick={createFolder}
-              disabled={creating || !newFolderName.trim()}
-            >
-              <Icon path={icons.plus} size={15} />
+              disabled={creating || !newFolderName.trim()}>
               {creating ? 'Creating…' : 'Create'}
-            </button>
+            </ThemeButton>
           </div>
 
           <div className="du-toolbar-group" style={{ flex: '1 1 300px' }}>
@@ -995,14 +982,12 @@ const DocumentUpload = () => {
                 onChange={(e) => setSelectedFile(e.target.files[0])}
               />
             </div>
-            <button
+            <ThemeButton variant="primary" size="md" icon={<Icon path={icons.upload} size={15} />}
               className="du-btn du-btn-gold"
               onClick={() => uploadFile()}
-              disabled={uploading || !selectedFile}
-            >
-              <Icon path={icons.upload} size={15} />
+              disabled={uploading || !selectedFile}>
               {uploading ? 'Uploading…' : 'Upload'}
-            </button>
+            </ThemeButton>
           </div>
 
           <div className="du-search-wrap">
@@ -1168,13 +1153,9 @@ const DocumentUpload = () => {
                         <div className="du-row-actions">
                           {!isFolder && (
                             <>
-                              <button
+                              <ThemeButton variant="soft" size="xs" icon={<Icon path={icons.eye} size={12} />}
                                 className="du-row-btn view"
-                                onClick={() => openPreview(doc)}
-                              >
-                                <Icon path={icons.eye} size={12} />
-                                View
-                              </button>
+                                onClick={() => openPreview(doc)} text="View" />
                               <a
                                 className="du-row-btn download"
                                 href={doc.file_url || doc.url}
@@ -1185,13 +1166,9 @@ const DocumentUpload = () => {
                               </a>
                             </>
                           )}
-                          <button
+                          <ThemeButton variant="soft-danger" size="xs" icon={<Icon path={icons.trash} size={12} />}
                             className="du-row-btn del"
-                            onClick={() => deleteDocument(doc.id, doc.name)}
-                          >
-                            <Icon path={icons.trash} size={12} />
-                            Delete
-                          </button>
+                            onClick={() => deleteDocument(doc.id, doc.name)} text="Delete" />
                         </div>
                       </td>
                     </tr>

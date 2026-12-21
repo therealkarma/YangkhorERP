@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import { KeyRound } from 'lucide-react';
+import ThemeButton from './ThemeButton';
 
 const ChangePassword = () => {
   const navigate = useNavigate();
@@ -24,7 +27,7 @@ const ChangePassword = () => {
     const token = localStorage.getItem('access_token');
     
     try {
-      await axios.post('http://127.0.0.1:8000/api/auth/change-password/', {
+      await axios.post(`${API_ORIGIN}/api/auth/change-password/`, {
         old_password: oldPassword,
         new_password: newPassword
       }, {
@@ -56,9 +59,7 @@ const ChangePassword = () => {
           {error && <p style={{ color: 'red', marginBottom: '15px' }}>{error}</p>}
           {success && <p style={{ color: 'green', marginBottom: '15px' }}>{success}</p>}
           
-          <button type="submit" disabled={loading} style={{ width: '100%', padding: '12px', backgroundColor: '#52c41a', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>
-            {loading ? 'Changing...' : 'Change Password'}
-          </button>
+          <ThemeButton type="submit" fullWidth size="lg" icon={KeyRound} text="Change Password" loading={loading} loadingText="Changing..." />
         </form>
       </div>
     </div>

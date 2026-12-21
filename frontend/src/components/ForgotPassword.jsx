@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import ThemeButton from './ThemeButton';
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -49,7 +51,7 @@ const ForgotPassword = () => {
     setLoading(true);
 
     try {
-      await axios.post('http://127.0.0.1:8000/api/auth/send-otp/', { email });
+      await axios.post(`${API_ORIGIN}/api/auth/send-otp/`, { email });
       setMessage('OTP sent! Check your email.');
       setTimeout(() => navigate('/verify-otp', { state: { email } }), 2000);
     } catch (err) {
@@ -597,19 +599,11 @@ const ForgotPassword = () => {
             )}
 
             {/* Submit */}
-            <button className="fp-submit" type="submit" disabled={loading}>
-              {loading ? (
-                <>
-                  <span className="fp-spinner" />
-                  Sending OTP...
-                </>
-              ) : (
-                <>
-                  <Icon path={icons.send} size={17} />
-                  Send OTP
-                </>
-              )}
-            </button>
+            <ThemeButton
+              type="submit" size="lg" fullWidth className="fp-submit"
+              icon={<Icon path={icons.send} size={17} />} text="Send OTP"
+              loading={loading} loadingText="Sending OTP..."
+            />
 
             {/* Back */}
             <button

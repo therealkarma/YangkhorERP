@@ -5,6 +5,8 @@ class ChatGroup(models.Model):
     name = models.CharField(max_length=100)
     members = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name='chat_groups')
     created_at = models.DateTimeField(auto_now_add=True)
+    # WhatsApp-style one-to-one chat (exactly two members) instead of a named group
+    is_direct = models.BooleanField(default=False)
 
 class Message(models.Model):
     group = models.ForeignKey(ChatGroup, on_delete=models.CASCADE, related_name='messages')
@@ -26,3 +28,14 @@ class Message(models.Model):
 
     def __str__(self):
         return f"{self.sender.username}: {self.content[:20] if self.content else 'Attachment'}"
+
+
+class ChatReadState(models.Model):
+    """How far a member has read a chat: gives unread counts and "seen" ticks."""
+    group = models.ForeignKey(ChatGroup, on_delete=models.CASCADE, related_name='read_states')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='chat_read_states')
+    last_read_id = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('group', 'user')

@@ -93,6 +93,14 @@ class EmployeeProfile(models.Model):
         default=0, 
         help_text="Manual adjustment to annual leave balance (positive adds, negative deducts)"
     )
+    # HR bulk leave upload (Human Resource > Leave Management): shifts the casual
+    # leave allowance of 10 days so HR can set each person's casual balance.
+    casual_leave_adjustment = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        help_text="Adjustment to the casual leave allowance of 10 days (positive adds, negative deducts)"
+    )
     gender = models.CharField(max_length=10, choices=[('MALE', 'Male'), ('FEMALE', 'Female'), ('OTHER', 'Other')], default='Male')
     present_address = models.TextField(blank=True, null=True, help_text="Current Address")
     permanent_address = models.TextField(blank=True, null=True, help_text="Permanent Address")
@@ -114,6 +122,13 @@ class EmployeeProfile(models.Model):
 
     profile_picture = models.ImageField(
         upload_to='profile_pics/',
+        blank=True,
+        null=True
+    )
+    # Uploaded signature image (transparent PNG works best). When empty, the app
+    # draws a typed signature from the employee's name instead.
+    e_signature = models.ImageField(
+        upload_to='signatures/',
         blank=True,
         null=True
     )
@@ -269,6 +284,8 @@ class LeaveApplication(models.Model):
         ('PATERNITY', 'Paternity Leave'),
         ('MEDICAL', 'Medical Leave'),
         ('BEREAVEMENT', 'Bereavement Leave'),
+        ('PREPARATORY', 'Preparatory Leave'),
+        ('OTHER', 'Other Leave'),
     ]
     STATUS_CHOICES = [
         ('PENDING', 'Pending'),
@@ -283,10 +300,48 @@ class LeaveApplication(models.Model):
     reason = models.TextField(blank=True, null=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
     document = models.FileField(upload_to='leave_docs/', blank=True, null=True)
+    # --- Leave request form details ---
+    addressed_to = models.CharField(max_length=120, blank=True, default='HR & Admin')
+    applicant_designation = models.CharField(max_length=120, blank=True, default='')
+    other_leave_type = models.CharField(max_length=120, blank=True, default='',
+                                        help_text="Name of the leave when leave_type is OTHER")
+    handover_to = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='leave_handovers',
+                                    help_text="Colleague the applicant's tasks are handed over to")
+    handover_address = models.CharField(max_length=255, blank=True, default='')
+    handover_phone = models.CharField(max_length=20, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     def __str__(self):
         return f"{self.employee.username} - {self.get_leave_type_display()}"
+
+
+class Notification(models.Model):
+    """In-app notification shown under the bell next to the profile avatar."""
+    KIND_CHOICES = [
+        ('LEAVE_SUBMITTED', 'Leave submitted'),
+        ('LEAVE_HANDOVER', 'Tasks handed over'),
+        ('LEAVE_APPROVED', 'Leave approved'),
+        ('LEAVE_REJECTED', 'Leave rejected'),
+        # HR bulk leave upload (Human Resource > Leave Management) changed this person's balance
+        ('LEAVE_BALANCE_UPDATED', 'Leave balance updated'),
+    ]
+    recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
+    actor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    kind = models.CharField(max_length=30, choices=KIND_CHOICES)
+    title = models.CharField(max_length=160)
+    message = models.TextField(blank=True, default='')
+    leave = models.ForeignKey(LeaveApplication, on_delete=models.CASCADE, null=True, blank=True,
+                              related_name='notifications')
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['recipient', 'is_read', '-created_at'])]
+
+    def __str__(self):
+        return f"{self.recipient.username}: {self.title}"
 
 
 class Attendance(models.Model):
@@ -343,3 +398,41 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.action} - {self.model_name} ({self.timestamp})"
+
+
+class Dispatch(models.Model):
+    """Outgoing letter register. Numbers look like YangKhor/2026/305 and are
+    assigned by the server, never typed by the user."""
+    PREFIX = 'YangKhor'
+
+    dispatch_number = models.CharField(max_length=40, unique=True)
+    year = models.PositiveSmallIntegerField(db_index=True)
+    sequence = models.PositiveIntegerField()
+    details = models.TextField(blank=True)
+    dispatch_date = models.DateField(null=True, blank=True)
+    file = models.FileField(upload_to='dispatch/%Y/', blank=True, null=True)
+    uploaded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='dispatches')
+    # Who it came from in the old register, kept when no account matches yet.
+    uploaded_by_email = models.EmailField(blank=True, default='')
+    legacy_id = models.CharField(max_length=40, unique=True, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-year', '-sequence']
+        constraints = [
+            models.UniqueConstraint(fields=['year', 'sequence'], name='uniq_dispatch_year_sequence'),
+        ]
+
+    @classmethod
+    def format_number(cls, year, sequence):
+        return f"{cls.PREFIX}/{year}/{sequence:03d}"
+
+    @classmethod
+    def next_number(cls, year):
+        last = cls.objects.filter(year=year).aggregate(m=models.Max('sequence'))['m'] or 0
+        return year, last + 1
+
+    def __str__(self):
+        return self.dispatch_number

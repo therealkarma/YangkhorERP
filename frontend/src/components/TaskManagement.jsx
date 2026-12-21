@@ -1,8 +1,12 @@
-﻿import React, { useState, useEffect, useMemo } from 'react';
+﻿import { appPrompt } from './AppDialog';
+import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import ThemedSelect from './ThemedSelect';
+import ThemeButton from './ThemeButton';
 
 // CHANGE 1: Updated API URL to Server IP
-const API = 'http://127.0.0.1:8000/api';
+const API = `${API_ORIGIN}/api`;
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -187,21 +191,13 @@ const TaskManagement = () => {
 
   // Helper to get Department Heads for a specific Project
   const getDeptHeadsForProject = (projectId) => {
+    // Runs on every render; nothing to look up until a project is picked
+    // (or while the project list is still loading).
+    if (!projectId) return [];
     const project = projects.find(p => p.id == projectId);
-    
-    // Debugging: Check if project exists and has department info
-    if (!project) {
-      console.warn("Project not found for ID:", projectId);
-      return [];
-    }
-    
-    if (!project.department || !project.department.name) {
-      console.warn("Project has no department assigned:", project.name);
-      return [];
-    }
-    
+    if (!project || !project.department || !project.department.name) return [];
+
     const deptName = project.department.name.toLowerCase();
-    console.log(`Looking for heads in Dept: "${deptName}"`);
 
     return users.filter(u => {
         // 1. Check if user has a department assigned
@@ -352,15 +348,8 @@ const TaskManagement = () => {
           font-size: 30px; line-height: 1.15; font-weight: 700;
         }
         .tm-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-        .tm-rule {
-          width: 54px; height: 3px; background: var(--gold);
-          margin-top: 16px; position: relative;
-        }
-        .tm-rule::after {
-          content: ""; position: absolute; right: -6px; top: -3px;
-          width: 8px; height: 8px; border: 1px solid var(--gold);
-          transform: rotate(45deg);
-        }
+        .tm-rule { width: 72px; height: 2px; margin-top: 16px; position: relative; border-radius: 2px; background: linear-gradient(90deg, #38b6e8, rgba(42, 154, 203, 0)); }
+        .tm-rule::after { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; background: #38b6e8; transform: rotate(45deg); box-shadow: 0 0 8px rgba(56, 182, 232, .7); }
 
         /* STATS */
         .tm-stats {
@@ -840,7 +829,7 @@ const TaskManagement = () => {
         {/* ============ HEADER ============ */}
         <div className="tm-header">
           <div>
-            <div className="tm-eyebrow">YANGKHOR HUMAN RESOURCE OFFICE</div>
+            <div className="tm-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
             <h1 className="tm-title">Task Management</h1>
             <p className="tm-subtitle">
               Track task progress, assignments, and deadlines across your teams.
@@ -894,7 +883,7 @@ const TaskManagement = () => {
                 </div>
                 <div className="tm-field">
                   <label className="tm-label">Priority</label>
-                  <select
+                  <ThemedSelect aria-label="Priority"
                     className="tm-select"
                     value={priority}
                     onChange={(e) => setPriority(e.target.value)}
@@ -903,11 +892,11 @@ const TaskManagement = () => {
                     <option value="MEDIUM">Medium Priority</option>
                     <option value="HIGH">High Priority</option>
                     <option value="URGENT">Urgent</option>
-                  </select>
+                  </ThemedSelect>
                 </div>
                 <div className="tm-field">
                   <label className="tm-label">Main Project</label>
-                  <select
+                  <ThemedSelect aria-label="Main project"
                     className="tm-select"
                     value={selectedProject}
                     onChange={(e) => setSelectedProject(e.target.value)}
@@ -916,11 +905,11 @@ const TaskManagement = () => {
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>{p.name}</option>
                     ))}
-                  </select>
+                  </ThemedSelect>
                 </div>
                 <div className="tm-field">
                   <label className="tm-label">Sub-Project (Optional)</label>
-                  <select
+                  <ThemedSelect aria-label="Sub-project"
                     className="tm-select"
                     value={selectedSubProject}
                     onChange={(e) => setSelectedSubProject(e.target.value)}
@@ -930,13 +919,13 @@ const TaskManagement = () => {
                     {subProjects.map((sp) => (
                       <option key={sp.id} value={sp.id}>{sp.name}</option>
                     ))}
-                  </select>
+                  </ThemedSelect>
                 </div>
                 
                 {/* UPDATED: Assign to Head Dropdown filters by Project Department */}
                 <div className="tm-field">
                   <label className="tm-label">Assign to Head (Optional)</label>
-                  <select
+                  <ThemedSelect aria-label="Department head"
                     className="tm-select"
                     value={selectedHead}
                     onChange={(e) => setSelectedHead(e.target.value)}
@@ -948,7 +937,7 @@ const TaskManagement = () => {
                         {h.first_name} {h.last_name} - {h.role} ({h.department_name})
                       </option>
                     ))}
-                  </select>
+                  </ThemedSelect>
                 </div>
 
                 <div className="tm-field">
@@ -970,10 +959,7 @@ const TaskManagement = () => {
                   />
                 </div>
                 <div className="tm-full">
-                  <button className="tm-btn tm-btn-primary" onClick={createTask}>
-                    <Icon path={icons.plus} size={16} />
-                    Create Task
-                  </button>
+                  <ThemeButton variant="primary" size="md" icon={<Icon path={icons.plus} size={16} />} className="tm-btn tm-btn-primary" onClick={createTask} text="Create Task" />
                 </div>
               </div>
             </div>
@@ -1001,7 +987,7 @@ const TaskManagement = () => {
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
-              <select
+              <ThemedSelect size="sm" aria-label="Filter by status"
                 className="tm-select-filter"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
@@ -1011,8 +997,8 @@ const TaskManagement = () => {
                     {s === 'ALL' ? 'All Status' : formatStatus(s)}
                   </option>
                 ))}
-              </select>
-              <select
+              </ThemedSelect>
+              <ThemedSelect size="sm" aria-label="Filter by priority"
                 className="tm-select-filter"
                 value={priorityFilter}
                 onChange={(e) => setPriorityFilter(e.target.value)}
@@ -1022,11 +1008,8 @@ const TaskManagement = () => {
                 <option value="HIGH">High</option>
                 <option value="MEDIUM">Medium</option>
                 <option value="LOW">Low</option>
-              </select>
-              <button className="tm-refresh" onClick={fetchTasks}>
-                <Icon path={icons.refresh} size={15} />
-                Refresh
-              </button>
+              </ThemedSelect>
+              <ThemeButton variant="ghost" size="sm" icon={<Icon path={icons.refresh} size={15} />} className="tm-refresh" onClick={fetchTasks} text="Refresh" />
             </div>
           </div>
 
@@ -1189,18 +1172,14 @@ const TaskManagement = () => {
                           {(userRole === 'HEAD' || ['ADMIN', 'SYSTEM_ANALYST', 'SERVICE_MGR', 'HR_HEAD', 'BUSINESS_ANALYST_HEAD', 'INFRA_ANALYST'].includes(userRole)) && (
                             <div className="tm-action-panel">
                               {task.status === 'ASSIGNED_TO_HEAD' && (
-                                <button
+                                <ThemeButton variant="primary" size="sm" icon={<Icon path={icons.play} size={14} />}
                                   className="tm-action-btn tm-action-primary"
                                   onClick={() =>
                                     updateTaskStatus(task.id, {
                                       status: 'IN_PROGRESS',
                                       progress: 0,
                                     })
-                                  }
-                                >
-                                  <Icon path={icons.play} size={14} />
-                                  Start My Work
-                                </button>
+                                  } text="Start My Work" />
                               )}
 
                               {task.status === 'IN_PROGRESS' && (
@@ -1232,7 +1211,7 @@ const TaskManagement = () => {
                                   <div className="tm-action-box-title gold">
                                     Assign to Team Lead
                                   </div>
-                                  <select
+                                  <ThemedSelect size="sm" aria-label="Team lead"
                                     value={selectedLeadMap[task.id] || ''}
                                     onChange={(e) =>
                                       setSelectedLeadMap({
@@ -1250,7 +1229,7 @@ const TaskManagement = () => {
                                           {l.username}
                                         </option>
                                       ))}
-                                  </select>
+                                  </ThemedSelect>
                                   <input
                                     type="date"
                                     value={leadDeadlineMap[task.id] || ''}
@@ -1262,7 +1241,7 @@ const TaskManagement = () => {
                                     }
                                     className="tm-small-input"
                                   />
-                                  <button
+                                  <ThemeButton variant="primary" size="sm" icon={<Icon path={icons.send} size={13} />}
                                     className="tm-action-btn tm-action-gold"
                                     onClick={() => {
                                       if (selectedLeadMap[task.id]) {
@@ -1274,20 +1253,12 @@ const TaskManagement = () => {
                                       } else {
                                         showToast('Please select a Team Lead first', 'error');
                                       }
-                                    }}
-                                  >
-                                    <Icon path={icons.send} size={13} />
-                                    Assign Task
-                                  </button>
+                                    }} text="Assign Task" />
 
-                                  <button
+                                  <ThemeButton variant="soft-warning" size="sm" icon={<Icon path={icons.alert} size={13} />}
                                     className="tm-action-btn tm-action-soft"
                                     style={{ marginTop: 7 }}
-                                    onClick={() => openDelayModal(task.id)}
-                                  >
-                                    <Icon path={icons.alert} size={13} />
-                                    Report Delay
-                                  </button>
+                                    onClick={() => openDelayModal(task.id)} text="Report Delay" />
                                 </div>
                               )}
 
@@ -1301,18 +1272,14 @@ const TaskManagement = () => {
                               )}
 
                               {task.status === 'TEST_PASSED' && (
-                                <button
+                                <ThemeButton variant="success" size="sm" icon={<Icon path={icons.check} size={14} />}
                                   className="tm-action-btn tm-action-success"
                                   onClick={() =>
                                     updateTaskStatus(task.id, {
                                       status: 'FINAL_COMPLETED',
                                       progress: 100,
                                     })
-                                  }
-                                >
-                                  <Icon path={icons.check} size={14} />
-                                  Finalize Task
-                                </button>
+                                  } text="Finalize Task" />
                               )}
                             </div>
                           )}
@@ -1323,7 +1290,7 @@ const TaskManagement = () => {
                               {(task.status === 'ASSIGNED_TO_LEAD' ||
                                 task.status === 'VERIFIED_BY_LEAD') && (
                                 <>
-                                  <select
+                                  <ThemedSelect size="sm" aria-label="Developer"
                                     value={selectedDevMap[task.id] || ''}
                                     onChange={(e) =>
                                       setSelectedDevMap({
@@ -1341,25 +1308,21 @@ const TaskManagement = () => {
                                           {d.username}
                                         </option>
                                       ))}
-                                  </select>
-                                  <button
+                                  </ThemedSelect>
+                                  <ThemeButton variant="primary" size="sm" icon={<Icon path={icons.user} size={13} />}
                                     className="tm-action-btn tm-action-gold"
                                     onClick={() =>
                                       updateTaskStatus(task.id, {
                                         assigned_to_dev: selectedDevMap[task.id],
                                         status: 'ASSIGNED_TO_DEV',
                                       })
-                                    }
-                                  >
-                                    <Icon path={icons.user} size={13} />
-                                    Assign Developer
-                                  </button>
+                                    } text="Assign Developer" />
                                 </>
                               )}
 
                               {task.status === 'COMPLETED' && (
                                 <>
-                                  <select
+                                  <ThemedSelect size="sm" aria-label="Tester"
                                     value={selectedTesterMap[task.id] || ''}
                                     onChange={(e) =>
                                       setSelectedTesterMap({
@@ -1377,19 +1340,15 @@ const TaskManagement = () => {
                                           {t.username}
                                         </option>
                                       ))}
-                                  </select>
-                                  <button
+                                  </ThemedSelect>
+                                  <ThemeButton variant="primary" size="sm" icon={<Icon path={icons.send} size={13} />}
                                     className="tm-action-btn tm-action-purple"
                                     onClick={() =>
                                       updateTaskStatus(task.id, {
                                         assigned_to_tester: selectedTesterMap[task.id],
                                         status: 'ASSIGNED_TO_TESTER',
                                       })
-                                    }
-                                  >
-                                    <Icon path={icons.send} size={13} />
-                                    Send to Tester
-                                  </button>
+                                    } text="Send to Tester" />
                                 </>
                               )}
                             </div>
@@ -1398,41 +1357,34 @@ const TaskManagement = () => {
                           {/* ================= TESTER ================= */}
                           {userRole === 'TESTER' && task.status === 'ASSIGNED_TO_TESTER' && (
                             <div className="tm-action-panel">
-                              <button
+                              <ThemeButton variant="success" size="sm" icon={<Icon path={icons.check} size={14} />}
                                 className="tm-action-btn tm-action-success"
-                                onClick={() => handleTesterAction(task.id, 'TEST_PASSED')}
-                              >
-                                <Icon path={icons.check} size={14} />
-                                Pass Test
-                              </button>
-                              <button
+                                onClick={() => handleTesterAction(task.id, 'TEST_PASSED')} text="Pass Test" />
+                              <ThemeButton variant="danger" size="sm" icon={<Icon path={icons.x} size={14} />}
                                 className="tm-action-btn tm-action-danger"
-                                onClick={() => {
-                                  const reason = prompt('Enter issue details:');
+                                onClick={async () => {
+                                  const reason = await appPrompt({
+                                    tone: 'error', title: 'Fail this test?', multiline: true,
+                                    message: 'Describe the issue so the developer can fix it.',
+                                    placeholder: 'e.g. Saving the form shows a blank page', confirmText: 'Mark as failed',
+                                    requiredMessage: 'Please describe the issue.',
+                                  });
                                   if (reason) handleTesterAction(task.id, 'TEST_FAILED', reason);
-                                }}
-                              >
-                                <Icon path={icons.x} size={14} />
-                                Fail Test
-                              </button>
+                                }} text="Fail Test" />
                             </div>
                           )}
 
                           {/* ================= DEVELOPER ================= */}
                           {userRole === 'DEVELOPER' && task.status === 'ASSIGNED_TO_DEV' && (
                             <div className="tm-action-panel">
-                              <button
+                              <ThemeButton variant="primary" size="sm" icon={<Icon path={icons.check} size={14} />}
                                 className="tm-action-btn tm-action-primary"
                                 onClick={() =>
                                   updateTaskStatus(task.id, {
                                     status: 'COMPLETED',
                                     progress: 90,
                                   })
-                                }
-                              >
-                                <Icon path={icons.check} size={14} />
-                                Mark Complete
-                              </button>
+                                } text="Mark Complete" />
                             </div>
                           )}
                         </td>
@@ -1489,16 +1441,10 @@ const TaskManagement = () => {
                 />
               </div>
               <div className="tm-modal-foot">
-                <button
+                <ThemeButton variant="ghost" size="md"
                   className="tm-btn tm-action-soft"
-                  onClick={() => setIsDelayModalOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button className="tm-btn tm-btn-primary" onClick={saveDelayReason}>
-                  <Icon path={icons.check} size={15} />
-                  Submit
-                </button>
+                  onClick={() => setIsDelayModalOpen(false)} text="Cancel" />
+                <ThemeButton variant="primary" size="md" icon={<Icon path={icons.check} size={15} />} className="tm-btn tm-btn-primary" onClick={saveDelayReason} text="Submit" />
               </div>
             </div>
           </div>

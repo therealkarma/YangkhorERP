@@ -1,14 +1,21 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
+import avatarMale from "../assets/avatar-male.webp";
+import avatarFemale from "../assets/avatar-female.webp";
+import coinFace from "../assets/coin-face.webp";
+import thimphuHolo from "../assets/thimphu-holo.webp";
+import "@fontsource/orbitron/latin-700.css";
+import { API_ORIGIN } from '../config';
+import companyLogo from '../assets/yangkhor-logo.jpeg';
 
 /*
  * YANGKHOR HRO LOGIN — MAXIMUM FANCY EDITION (FIXED CURSOR)
  */
 
-const LOGO_URL = "https://www.yangkhor.com/assets/logo.png";
-const BG_IMAGE =
-  "https://images.unsplash.com/photo-1497366216548-37526070297c?q=80&w=1920&auto=format&fit=crop";
+// Bundled with the app so the logo shows even when yangkhor.com is unreachable.
+const LOGO_URL = companyLogo;
+const BG_IMAGE = thimphuHolo; // aerial Thimphu, holographic cyan treatment
 
 /* ================================================================== */
 /*  BACKGROUND EFFECT 1 — 3D PARTICLE CONSTELLATION                    */
@@ -396,29 +403,12 @@ const LightRays = () => (
 );
 
 /* ================================================================== */
-/*  SOUND WAVE                                                         */
-/* ================================================================== */
-const SoundWave = () => (
-  <div className="yh-soundwave" aria-hidden="true">
-    {Array.from({ length: 24 }).map((_, i) => (
-      <span
-        key={i}
-        style={{
-          animationDelay: `${(i * 0.08).toFixed(2)}s`,
-          animationDuration: `${0.9 + (i % 5) * 0.15}s`,
-        }}
-      />
-    ))}
-  </div>
-);
-
-/* ================================================================== */
 /*  CODE TYPER 3D                                                      */
 /* ================================================================== */
 const CODE_LINES = [
   [{ t: "class ", k: "kw" }, { t: "Employee", k: "cls" }, { t: ":", k: "pn" }],
   [{ t: "    def ", k: "kw" }, { t: "promote", k: "fn" }, { t: "(self, role):", k: "pn" }],
-  [{ t: "        # Yangkhor HRO", k: "cm" }],
+  [{ t: "        # Yang Khor HRO", k: "cm" }],
   [{ t: "        self.role ", k: "pn" }, { t: "= ", k: "op" }, { t: "role", k: "var" }],
   [{ t: "        return ", k: "kw" }, { t: 'f"{self.name} → {role}"', k: "str" }],
   [],
@@ -439,11 +429,9 @@ const CodeTyper3D = () => {
   const wrapRef = useRef(null);
   const [count, setCount] = useState(0);
 
+  /* Typing runs even with "reduce motion" on: it's text appearing in place,
+     not movement. Float/tilt/beam effects still honour the preference. */
   useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setCount(FLAT_CODE.length);
-      return;
-    }
     let cancelled = false, n = 0, phase = "type", timer;
     const step = () => {
       if (cancelled) return;
@@ -497,13 +485,16 @@ const CodeTyper3D = () => {
 
   const lines = useMemo(() => {
     const out = [[]];
+    // The newest characters get a bright "just printed" glow while typing.
+    const freshFrom = count < FLAT_CODE.length ? count - 2 : count;
     for (let i = 0; i < count; i++) {
       const { ch, k } = FLAT_CODE[i];
       if (ch === "\n") { out.push([]); continue; }
+      const fresh = i >= freshFrom;
       const line = out[out.length - 1];
       const last = line[line.length - 1];
-      if (last && last.k === k) last.t += ch;
-      else line.push({ t: ch, k });
+      if (last && last.k === k && last.fresh === fresh) last.t += ch;
+      else line.push({ t: ch, k, fresh });
     }
     return out;
   }, [count]);
@@ -513,6 +504,8 @@ const CodeTyper3D = () => {
       <div className="yh-code-3d">
         <div className="yh-code-glow" aria-hidden="true" />
         <div className="yh-code-window">
+          <div className="yh-hud-scanlines" aria-hidden="true" />
+          <div className="yh-hud-beam" aria-hidden="true" />
           <div className="yh-code-bar">
             <span className="yh-code-dot red" />
             <span className="yh-code-dot yellow" />
@@ -526,7 +519,7 @@ const CodeTyper3D = () => {
                 <span className="yh-code-ln">{i + 1}</span>
                 <span className="yh-code-text">
                   {line.map((tok, j) => (
-                    <span key={j} className={`yh-tk-${tok.k}`}>{tok.t}</span>
+                    <span key={j} className={`yh-tk-${tok.k}${tok.fresh ? " yh-tk-fresh" : ""}`}>{tok.t}</span>
                   ))}
                   {i === lines.length - 1 && <span className="yh-caret" />}
                 </span>
@@ -536,10 +529,9 @@ const CodeTyper3D = () => {
           <div className="yh-code-status">
             <span className="yh-code-status-dot" />
             <span>Python 3.12</span>
-            <span className="yh-code-status-right">Yangkhor HRO</span>
+            <span className="yh-code-status-right">Yang Khor HRO</span>
           </div>
         </div>
-        <SoundWave />
       </div>
     </div>
   );
@@ -601,6 +593,162 @@ const Header3D = ({ as: Tag = "h2", className = "", children, tilt = 9, float = 
 };
 
 /* ================================================================== */
+/*  AVATAR COIN — a real 3D coin: male on the front, female on the     */
+/*  back, gold Yangkhor-logo face + reeded edge revealed as it turns.  */
+/*  Drag to spin (momentum), click/tap or Enter/Space to flip, hover   */
+/*  to tilt. Always settles face-on.                                   */
+/* ================================================================== */
+const COIN_LAYERS = 14;      // slices that build the coin's thickness
+const COIN_DEPTH = 10;       // px, coin thickness
+
+const AvatarFlip = () => {
+  const rootRef = useRef(null);
+  const spinRef = useRef(null);
+  const st = useRef({
+    angle: 0, vel: 0, target: null, raf: 0, lastFrame: 0,
+    dragging: false, moved: false, startX: 0, lastX: 0, lastT: 0,
+    tx: 0, ty: 0, hx: 0, hy: 0, // hover tilt: target / current
+  });
+
+  const apply = useCallback(() => {
+    const el = spinRef.current, root = rootRef.current;
+    if (!el || !root) return;
+    const s = st.current;
+    const rad = (s.angle * Math.PI) / 180;
+    const sin = Math.abs(Math.sin(rad)), cos = Math.abs(Math.cos(rad));
+    const tiltX = (s.dragging ? 10 : 0) + s.hy;
+    el.style.transform = `rotateX(${tiltX.toFixed(2)}deg) rotateY(${(s.angle + s.hx).toFixed(2)}deg)`;
+    const speed = Math.min(1, Math.abs(s.vel) / 22);
+    root.style.setProperty("--co", Math.max(sin * sin * 0.95, speed * 0.85).toFixed(3)); // gold coin face
+    root.style.setProperty("--dk", ((1 - cos) * 0.45).toFixed(3));                       // face turning away
+    root.style.setProperty("--sx", `${50 + 50 * Math.sin(rad)}%`);                         // sheen position
+    root.style.setProperty("--so", sin.toFixed(3));
+    root.style.setProperty("--shx", Math.max(cos, 0.16).toFixed(3));                       // ground shadow
+  }, []);
+
+  const tick = useCallback((now) => {
+    const s = st.current;
+    if (s.dragging) { s.raf = 0; return; }
+    const f = Math.min(4, (now - (s.lastFrame || now - 16.67)) / 16.67); // time-based
+    s.lastFrame = now;
+    const k = 1 - Math.pow(1 - 0.16, f);
+    s.hx += (s.tx - s.hx) * k; s.hy += (s.ty - s.hy) * k;
+    let settled = Math.abs(s.tx - s.hx) < 0.05 && Math.abs(s.ty - s.hy) < 0.05;
+    if (Math.abs(s.vel) > 0.6) {
+      s.angle += s.vel * f;        // momentum
+      s.vel *= Math.pow(0.95, f);
+      settled = false;
+    } else {
+      s.vel = 0;
+      const goal = s.target ?? Math.round(s.angle / 180) * 180; // settle face-on
+      const diff = goal - s.angle;
+      if (Math.abs(diff) < 0.15) { s.angle = goal; s.target = null; }
+      else { s.angle += diff * k; settled = false; }
+    }
+    apply();
+    s.raf = settled ? 0 : requestAnimationFrame(tick);
+  }, [apply]);
+
+  const run = useCallback(() => {
+    const s = st.current;
+    if (!s.raf) { s.lastFrame = 0; s.raf = requestAnimationFrame(tick); }
+  }, [tick]);
+
+  const flip = useCallback(() => {
+    const s = st.current;
+    s.vel = 0;
+    s.target = Math.round(s.angle / 180) * 180 + 180;
+    run();
+  }, [run]);
+
+  useEffect(() => {
+    apply();
+    const s = st.current;
+    return () => cancelAnimationFrame(s.raf);
+  }, [apply]);
+
+  const onPointerDown = (e) => {
+    const s = st.current;
+    cancelAnimationFrame(s.raf); s.raf = 0;
+    Object.assign(s, { dragging: true, moved: false, vel: 0, target: null,
+      startX: e.clientX, lastX: e.clientX, lastT: performance.now() });
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    apply();
+  };
+  const onPointerMove = (e) => {
+    const s = st.current;
+    if (!s.dragging) {
+      if (e.pointerType !== "mouse") return;
+      const r = e.currentTarget.getBoundingClientRect();
+      s.tx = ((e.clientX - r.left) / r.width - 0.5) * 36;   // hover tilt shows the edge
+      s.ty = -((e.clientY - r.top) / r.height - 0.5) * 36;
+      run();
+      return;
+    }
+    const dx = (e.clientX - s.lastX) * 0.9;
+    if (Math.abs(e.clientX - s.startX) > 4) s.moved = true;
+    const now = performance.now();
+    s.angle += dx;
+    s.vel = Math.max(-40, Math.min(40, dx * (16 / Math.max(1, now - s.lastT))));
+    s.lastX = e.clientX; s.lastT = now;
+    apply();
+  };
+  const onPointerUp = () => {
+    const s = st.current;
+    if (!s.dragging) return;
+    s.dragging = false;
+    if (!s.moved) { flip(); return; }                // a tap/click flips
+    if (performance.now() - s.lastT > 90) s.vel = 0; // paused before release: no fling
+    run();
+  };
+  const onPointerLeave = () => { const s = st.current; s.tx = 0; s.ty = 0; run(); };
+  const onKeyDown = (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); }
+  };
+
+  const face = (src, side) => (
+    <div className={`yh-coin-face ${side}`} style={{ "--z": `${COIN_DEPTH / 2}px` }}>
+      <img className="yh-coin-art" src={src} alt="" draggable="false" />
+      <img className="yh-coin-gold" src={coinFace} alt="" draggable="false" />
+      <span className="yh-coin-shade" />
+      <span className="yh-avatar-shine" />
+    </div>
+  );
+
+  return (
+    <div
+      ref={rootRef}
+      className="yh-avatar"
+      role="button"
+      tabIndex={0}
+      title="Drag or click to spin"
+      aria-label="Avatar coin: drag or click to spin between male and female"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onPointerLeave={onPointerLeave}
+      onKeyDown={onKeyDown}
+    >
+      <span className="yh-coin-ground" aria-hidden="true" />
+      <div className="yh-avatar-stage">
+        <div className="yh-avatar-spin" ref={spinRef}>
+          {Array.from({ length: COIN_LAYERS }).map((_, i) => (
+            <span
+              key={i}
+              className={`yh-coin-edge${i % 2 ? " alt" : ""}`}
+              style={{ transform: `translateZ(${(-COIN_DEPTH / 2 + (i + 0.5) * (COIN_DEPTH / COIN_LAYERS)).toFixed(2)}px)` }}
+            />
+          ))}
+          {face(avatarMale, "front")}
+          {face(avatarFemale, "back")}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ================================================================== */
 /*  ICONS                                                              */
 /* ================================================================== */
 const UserIcon = ({ size = 20 }) => (
@@ -630,34 +778,35 @@ const ShieldIcon = () => (
 );
 const PeopleIcon = () => (
   <svg width="29" height="29" viewBox="0 0 24 24" fill="none"
-    stroke="#D2A63A" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
     <circle cx="9" cy="8" r="3" /><path d="M3 20c0-3.5 2.5-6 6-6s6 2.5 6 6" />
     <path d="M16 5.5a3 3 0 0 1 0 5.5" /><path d="M18 14c2.2.6 3 2.4 3 5" />
   </svg>
 );
 const IntegrityIcon = () => (
   <svg width="29" height="29" viewBox="0 0 24 24" fill="none"
-    stroke="#D2A63A" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
     <path d="M12 3l8 3v5c0 5.2-3.3 8.7-8 10-4.7-1.3-8-4.8-8-10V6l8-3z" /><path d="M8.5 12l2.2 2.2 4.8-5" />
   </svg>
 );
 const ExcellenceIcon = () => (
   <svg width="30" height="30" viewBox="0 0 24 24" fill="none"
-    stroke="#D2A63A" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
     <circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="4" />
     <path d="M12 12l7-7" /><path d="M19 5h-4" /><path d="M19 5v4" />
   </svg>
 );
 const ServiceIcon = () => (
   <svg width="30" height="30" viewBox="0 0 24 24" fill="none"
-    stroke="#D2A63A" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
     <path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z" />
     <path d="M5 18c2-1 3.5-2 5-2" /><path d="M19 18c-2-1-3.5-2-5-2" />
   </svg>
 );
 
-const Value = ({ icon, title, text, delay = 0 }) => (
+const Value = ({ icon, title, text, delay = 0, index }) => (
   <div className="yh-value">
+    <span className="yh-value-idx" aria-hidden="true">{String(index).padStart(2, "0")}</span>
     <div className="yh-value-icon">{icon}</div>
     <Header3D as="div" className="yh-value-title" tilt={11} float={0} floatDelay={delay}>
       {title}
@@ -665,6 +814,27 @@ const Value = ({ icon, title, text, delay = 0 }) => (
     <div className="yh-value-text">{text}</div>
   </div>
 );
+
+/* ================================================================== */
+/*  HUD STATUS STRIP — live Bhutan time                                */
+/* ================================================================== */
+const HudStatus = () => {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const time = now.toLocaleTimeString("en-GB", { timeZone: "Asia/Thimphu", hour12: false });
+  return (
+    <div className="yh-hud-status" aria-hidden="true">
+      <span className="yh-hud-dot" />
+      <b>SYSTEM ONLINE</b>
+      <span className="yh-hud-sep" />
+      <span>27.47°N 89.64°E · THIMPHU</span>
+      <time>{time} BTT</time>
+    </div>
+  );
+};
 
 /* ================================================================== */
 /*  HELPERS — PASSWORD STRENGTH                                        */
@@ -810,8 +980,12 @@ export default function LoginPage() {
     if (!el) return;
     const r = el.getBoundingClientRect();
     const id = Date.now();
+    // Enter-key submits have no pointer position: ripple from the button centre.
+    const hasPointer = Number.isFinite(e?.clientX) && Number.isFinite(e?.clientY) && (e.clientX || e.clientY);
     setRipples((prev) => [...prev, {
-      id, x: e.clientX - r.left, y: e.clientY - r.top,
+      id,
+      x: hasPointer ? e.clientX - r.left : r.width / 2,
+      y: hasPointer ? e.clientY - r.top : r.height / 2,
     }]);
     setTimeout(() => setRipples((prev) => prev.filter((p) => p.id !== id)), 700);
   };
@@ -825,7 +999,7 @@ export default function LoginPage() {
 
     try {
       // CHANGE API URL IF NEEDED
-      const res = await axios.post("http://172.30.20.3/api/login/", { username, password });
+      const res = await axios.post(`${API_ORIGIN}/api/login/`, { username, password });
 
       localStorage.setItem("access_token", res.data.access);
       localStorage.setItem("refresh_token", res.data.refresh);
@@ -901,52 +1075,59 @@ export default function LoginPage() {
         .yh-code-wrap { margin-top: 30px; max-width: 420px; perspective: 1200px; }
         .yh-code-3d { position: relative; transform-style: preserve-3d; transform: rotateX(var(--crx, 0deg)) rotateY(var(--cry, 0deg)); animation: yh-code-float 7s ease-in-out infinite; will-change: transform, translate; }
         @keyframes yh-code-float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -8px; } }
-        .yh-code-glow { position: absolute; inset: -40px; background: radial-gradient(ellipse at center, rgba(210, 166, 58, .4), rgba(210, 166, 58, .1) 45%, transparent 70%); filter: blur(32px); z-index: 0; pointer-events: none; animation: yh-code-glow-pulse 4s ease-in-out infinite; }
+        .yh-code-glow { position: absolute; inset: -40px; background: radial-gradient(ellipse at center, rgba(56, 232, 255, .32), rgba(210, 166, 58, .12) 45%, transparent 70%); filter: blur(32px); z-index: 0; pointer-events: none; animation: yh-code-glow-pulse 4s ease-in-out infinite; }
         @keyframes yh-code-glow-pulse { 0%, 100% { opacity: .85; } 50% { opacity: 1; } }
         .yh-code-window {
           position: relative; z-index: 1; border-radius: 12px; overflow: hidden;
-          background: linear-gradient(160deg, rgba(9, 20, 34, .97), rgba(6, 15, 26, .99));
-          border: 1px solid rgba(210, 166, 58, .35);
-          box-shadow: 0 30px 80px rgba(0, 0, 0, .65), 0 0 60px rgba(210, 166, 58, .18), 0 4px 16px rgba(0, 0, 0, .4), inset 0 1px 0 rgba(255, 255, 255, .08);
+          background:
+            linear-gradient(rgba(56, 232, 255, .045) 1px, transparent 1px) 0 0 / 100% 18px,
+            linear-gradient(90deg, rgba(56, 232, 255, .045) 1px, transparent 1px) 0 0 / 18px 100%,
+            linear-gradient(160deg, rgba(3, 14, 28, .97), rgba(2, 8, 18, .99));
+          border: 1px solid rgba(56, 232, 255, .35);
+          box-shadow: 0 30px 80px rgba(0, 0, 0, .65), 0 0 50px rgba(56, 232, 255, .18), 0 0 80px rgba(210, 166, 58, .1), inset 0 0 40px rgba(56, 232, 255, .07);
           font-family: "SF Mono", "Fira Code", Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.6;
+          animation: yh-hud-flicker 7s linear infinite;
         }
+        @keyframes yh-hud-flicker { 0%, 91%, 93%, 96%, 100% { opacity: 1; } 92% { opacity: .82; } 95% { opacity: .9; } }
         .yh-code-window::before {
           content: ""; position: absolute; inset: 0; border-radius: 12px; padding: 1px;
-          background: linear-gradient(135deg, rgba(210,166,58,.55), transparent 35%, transparent 65%, rgba(210,166,58,.35));
+          background: linear-gradient(135deg, rgba(56,232,255,.7), transparent 35%, transparent 65%, rgba(210,166,58,.55));
           -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
           -webkit-mask-composite: xor; mask-composite: exclude; pointer-events: none;
         }
-        .yh-code-bar { display: flex; align-items: center; gap: 6px; padding: 10px 14px; background: rgba(255,255,255,.04); border-bottom: 1px solid rgba(255,255,255,.06); }
-        .yh-code-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
-        .yh-code-dot.red { background: #ff5f57; box-shadow: 0 0 8px rgba(255,95,87,.7); }
-        .yh-code-dot.yellow { background: #febc2e; box-shadow: 0 0 8px rgba(254,188,46,.7); }
-        .yh-code-dot.green { background: #28c840; box-shadow: 0 0 8px rgba(40,200,64,.7); }
-        .yh-code-title { margin-left: 10px; color: rgba(255,255,255,.55); font-size: 10.5px; letter-spacing: .3px; }
-        .yh-code-bar-tag { margin-left: auto; padding: 3px 8px; border-radius: 999px; background: rgba(210,166,58,.18); border: 1px solid rgba(210,166,58,.45); color: #E0B04A; font-size: 9px; font-weight: 700; letter-spacing: .8px; box-shadow: 0 0 12px rgba(210,166,58,.3); }
-        .yh-code-body { padding: 12px 0; min-height: 176px; }
-        .yh-code-line { display: flex; padding: 0 14px; white-space: pre; transition: background .2s ease; }
-        .yh-code-line:hover { background: rgba(210,166,58,.06); }
-        .yh-code-ln { flex: 0 0 22px; color: rgba(255,255,255,.22); text-align: right; padding-right: 12px; user-select: none; font-size: 10px; }
-        .yh-code-text { flex: 1; color: #d4e0ee; }
-        .yh-tk-kw  { color: #ff8ec7; text-shadow: 0 0 10px rgba(255,142,199,.4); }
-        .yh-tk-cls { color: #ffd479; text-shadow: 0 0 10px rgba(255,212,121,.4); }
-        .yh-tk-fn  { color: #7dd3fc; text-shadow: 0 0 10px rgba(125,211,252,.4); }
-        .yh-tk-str { color: #a5e3a5; text-shadow: 0 0 10px rgba(165,227,165,.35); }
-        .yh-tk-cm  { color: #7a8aa0; font-style: italic; }
-        .yh-tk-num { color: #f0a76a; }
-        .yh-tk-op  { color: #d2a63a; }
-        .yh-tk-var { color: #d4e0ee; }
-        .yh-tk-pn  { color: #b8c8d8; }
-        .yh-caret { display: inline-block; width: 7px; height: 14px; background: #d2a63a; margin-left: 2px; vertical-align: -2px; animation: yh-caret-blink 1s steps(2) infinite; box-shadow: 0 0 12px rgba(210,166,58,1); }
-        @keyframes yh-caret-blink { 0%, 50% { opacity: 1; } 50.01%, 100% { opacity: 0; } }
-        .yh-code-status { display: flex; align-items: center; gap: 6px; padding: 7px 12px; background: rgba(255,255,255,.03); border-top: 1px solid rgba(255,255,255,.06); color: rgba(255,255,255,.45); font-size: 9.5px; letter-spacing: .3px; }
-        .yh-code-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #28c840; box-shadow: 0 0 10px #28c840; animation: yh-pulse 1.6s ease-in-out infinite; }
-        @keyframes yh-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-        .yh-code-status-right { margin-left: auto; color: rgba(210,166,58,.85); }
+        /* HUD overlays */
+        .yh-hud-scanlines { position: absolute; inset: 0; z-index: 3; pointer-events: none; background: repeating-linear-gradient(180deg, rgba(255,255,255,.035) 0 1px, transparent 1px 3px); }
+        .yh-hud-beam { position: absolute; left: 0; right: 0; top: 0; height: 60px; z-index: 3; pointer-events: none; background: linear-gradient(180deg, transparent, rgba(56,232,255,.07) 70%, rgba(56,232,255,.28) 98%, transparent); animation: yh-hud-beam 4.5s cubic-bezier(.45,0,.55,1) infinite; }
+        @keyframes yh-hud-beam { 0% { transform: translateY(-70px); opacity: 0; } 10%, 90% { opacity: 1; } 100% { transform: translateY(300px); opacity: 0; } }
 
-        .yh-soundwave { position: absolute; right: -50px; bottom: 12px; display: flex; align-items: flex-end; gap: 3px; height: 30px; z-index: 2; pointer-events: none; opacity: .85; }
-        .yh-soundwave span { display: block; width: 3px; border-radius: 2px; background: linear-gradient(180deg, #F2D48A, #C99A32); box-shadow: 0 0 8px rgba(201,154,50,.7); animation-name: yh-wave; animation-iteration-count: infinite; animation-timing-function: ease-in-out; height: 40%; }
-        @keyframes yh-wave { 0%, 100% { height: 20%; opacity: .55; } 50% { height: 100%; opacity: 1; } }
+        .yh-code-bar { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 10px 14px; background: linear-gradient(90deg, rgba(56,232,255,.1), rgba(56,232,255,.02) 60%, transparent); border-bottom: 1px solid rgba(56,232,255,.18); }
+        .yh-code-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: transparent; border: 1.5px solid currentColor; box-shadow: 0 0 8px currentColor, inset 0 0 4px currentColor; }
+        .yh-code-dot.red { color: #ff4fd8; }
+        .yh-code-dot.yellow { color: #ffd23f; }
+        .yh-code-dot.green { color: #38e8ff; }
+        .yh-code-title { margin-left: 10px; color: #8ff3ff; font-size: 10.5px; letter-spacing: 1.2px; text-shadow: 0 0 8px rgba(56,232,255,.7); }
+        .yh-code-bar-tag { margin-left: auto; padding: 3px 8px; border-radius: 3px; background: rgba(56,232,255,.12); border: 1px solid rgba(56,232,255,.5); color: #8ff3ff; font-size: 9px; font-weight: 700; letter-spacing: 1.4px; text-shadow: 0 0 6px rgba(56,232,255,.8); box-shadow: 0 0 12px rgba(56,232,255,.3), inset 0 0 8px rgba(56,232,255,.15); }
+        .yh-code-body { position: relative; z-index: 1; padding: 12px 0; min-height: 176px; }
+        .yh-code-line { display: flex; padding: 0 14px; white-space: pre; transition: background .2s ease; }
+        .yh-code-line:hover { background: rgba(56,232,255,.07); }
+        .yh-code-ln { flex: 0 0 22px; color: rgba(56,232,255,.35); text-align: right; padding-right: 12px; user-select: none; font-size: 10px; }
+        .yh-code-text { flex: 1; color: #cfefff; }
+        .yh-tk-kw  { color: #ff4fd8; text-shadow: 0 0 10px rgba(255,79,216,.55); }
+        .yh-tk-cls { color: #ffd23f; text-shadow: 0 0 10px rgba(255,210,63,.5); }
+        .yh-tk-fn  { color: #38e8ff; text-shadow: 0 0 10px rgba(56,232,255,.55); }
+        .yh-tk-str { color: #7dffb3; text-shadow: 0 0 10px rgba(125,255,179,.45); }
+        .yh-tk-cm  { color: #5b8fb3; font-style: italic; text-shadow: 0 0 8px rgba(91,143,179,.35); }
+        .yh-tk-num { color: #ff9e4f; }
+        .yh-tk-op  { color: #c58bff; text-shadow: 0 0 8px rgba(197,139,255,.5); }
+        .yh-tk-var { color: #e8f8ff; }
+        .yh-tk-pn  { color: #9fc4dc; }
+        .yh-tk-fresh { color: #fff; text-shadow: 0 0 6px #fff, 0 0 14px #38e8ff, 0 0 24px #38e8ff; }
+        .yh-caret { display: inline-block; width: 7px; height: 14px; background: #38e8ff; margin-left: 2px; vertical-align: -2px; animation: yh-caret-blink 1s steps(2) infinite; box-shadow: 0 0 12px rgba(56,232,255,1), 0 0 24px rgba(56,232,255,.6); }
+        @keyframes yh-caret-blink { 0%, 50% { opacity: 1; } 50.01%, 100% { opacity: 0; } }
+        .yh-code-status { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 7px 12px; background: rgba(56,232,255,.05); border-top: 1px solid rgba(56,232,255,.15); color: rgba(143,243,255,.65); font-size: 9.5px; letter-spacing: .8px; }
+        .yh-code-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #7dffb3; box-shadow: 0 0 10px #7dffb3; animation: yh-pulse 1.6s ease-in-out infinite; }
+        @keyframes yh-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+        .yh-code-status-right { margin-left: auto; color: #ffd23f; letter-spacing: 1px; text-shadow: 0 0 8px rgba(255,210,63,.55); }
 
         /* ================= LEFT SIDE ================= */
         .yh-left { position: relative; width: 57.1%; min-height: 100vh; overflow: hidden; color: #fff; display: flex; flex-direction: column; justify-content: space-between; padding: 38px 32px 29px; }
@@ -1096,6 +1277,98 @@ export default function LoginPage() {
         .yh-value-title { color: #fff; font-size: 10px; line-height: 1.2; font-weight: 700; letter-spacing: .45px; margin-bottom: 6px; animation: none; }
         .yh-value-text { color: rgba(255,255,255,.64); font-size: 8.5px; line-height: 1.5; }
         .yh-copy { margin-top: 18px; color: rgba(255,255,255,.48); font-size: 8.5px; }
+        /* ================= SCI-FI LEFT PANEL ================= */
+        .yh-holo-grid {
+          position: absolute; inset: 0; z-index: 1; pointer-events: none;
+          background-image: linear-gradient(rgba(56,232,255,.075) 1px, transparent 1px), linear-gradient(90deg, rgba(56,232,255,.075) 1px, transparent 1px);
+          background-size: 44px 44px;
+          -webkit-mask-image: radial-gradient(ellipse 85% 75% at 40% 45%, #000 25%, transparent 100%);
+          mask-image: radial-gradient(ellipse 85% 75% at 40% 45%, #000 25%, transparent 100%);
+        }
+        .yh-holo-grid::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(180deg, rgba(255,255,255,.03) 0 1px, transparent 1px 3px); }
+        .yh-holo-scan { position: absolute; left: 0; right: 0; top: 0; height: 140px; z-index: 2; pointer-events: none; background: linear-gradient(180deg, transparent, rgba(56,232,255,.05) 80%, rgba(56,232,255,.2) 99%, transparent); animation: yh-holo-scan 9s linear infinite; }
+        @keyframes yh-holo-scan { 0% { transform: translateY(-160px); } 100% { transform: translateY(110vh); } }
+
+        .yh-logo-ring-2 { border-color: rgba(56,232,255,.5); box-shadow: 0 0 12px rgba(56,232,255,.25); }
+        .yh-logo-ring-3 { border-color: rgba(56,232,255,.32); }
+
+        .yh-description { padding-left: 12px; border-left: 2px solid transparent; border-image: linear-gradient(180deg, #38e8ff, rgba(56,232,255,0)) 1; }
+
+        .yh-hud-status {
+          display: flex; align-items: center; gap: 12px; margin-bottom: 12px; white-space: nowrap; overflow: hidden;
+          font-family: "SF Mono", "Fira Code", Menlo, Consolas, monospace; font-size: 9.5px; letter-spacing: 1.6px; color: rgba(143,243,255,.75);
+        }
+        .yh-hud-status b { color: #7dffb3; font-weight: 600; text-shadow: 0 0 8px rgba(125,255,179,.6); }
+        .yh-hud-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: #7dffb3; box-shadow: 0 0 8px #7dffb3; animation: yh-pulse 1.6s ease-in-out infinite; }
+        .yh-hud-sep { flex: 1; min-width: 20px; height: 1px; background: linear-gradient(90deg, rgba(56,232,255,.45), rgba(56,232,255,.05)); }
+        .yh-hud-status time { color: #ffd23f; text-shadow: 0 0 8px rgba(255,210,63,.5); font-variant-numeric: tabular-nums; }
+
+        .yh-values { gap: 10px; padding-top: 0; border-top: 0; }
+        .yh-value, .yh-value:last-child {
+          position: relative; overflow: hidden; padding: 16px 10px 12px; border-radius: 8px;
+          background: linear-gradient(160deg, rgba(10,30,52,.55), rgba(4,14,28,.72));
+          border: 1px solid rgba(56,232,255,.18);
+          box-shadow: inset 0 0 24px rgba(56,232,255,.05), 0 8px 24px rgba(0,0,0,.25);
+          -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+          transition: background .3s ease, transform .3s ease, border-color .3s ease, box-shadow .3s ease;
+        }
+        .yh-value::before { content: ""; position: absolute; top: 0; left: 15%; right: 15%; height: 1px; background: linear-gradient(90deg, transparent, #38e8ff, transparent); box-shadow: 0 0 10px #38e8ff; opacity: .7; }
+        .yh-value:hover {
+          background: linear-gradient(160deg, rgba(14,44,72,.72), rgba(6,20,36,.85));
+          border-color: rgba(56,232,255,.5); transform: translateY(-4px);
+          box-shadow: 0 0 24px rgba(56,232,255,.22), inset 0 0 24px rgba(56,232,255,.1);
+        }
+        .yh-value-idx { position: absolute; top: 6px; left: 8px; font-family: "SF Mono", "Fira Code", Menlo, Consolas, monospace; font-size: 8px; letter-spacing: 1px; color: rgba(56,232,255,.6); }
+        .yh-value-icon { filter: drop-shadow(0 0 6px rgba(56,232,255,.45)); }
+        .yh-value-title { letter-spacing: 1.2px; }
+        .yh-copy { font-family: "SF Mono", "Fira Code", Menlo, Consolas, monospace; letter-spacing: 1.2px; color: rgba(143,243,255,.45); }
+        /* ---- Left panel: white type, cyan sci-fi accents (no gold) ---- */
+        /* City watermark: dark on the left for text, fading to reveal the holo map on the right */
+        .yh-bg { background-position: 60% center; opacity: .95; }
+        .yh-overlay {
+          background:
+            radial-gradient(circle at 15% 20%, rgba(56, 232, 255, .08) 0%, transparent 45%),
+            linear-gradient(180deg, rgba(3, 10, 20, .55) 0%, transparent 22%, transparent 62%, rgba(3, 10, 20, .8) 100%),
+            linear-gradient(90deg, rgba(3, 10, 20, .9) 0%, rgba(4, 13, 25, .74) 42%, rgba(5, 16, 30, .5) 75%, rgba(5, 16, 30, .38) 100%);
+        }
+        .yh-aurora {
+          background:
+            conic-gradient(from 90deg at 30% 40%, transparent 0deg, rgba(56,232,255,.10) 60deg, transparent 120deg),
+            conic-gradient(from 270deg at 70% 70%, transparent 0deg, rgba(11,88,150,.2) 60deg, transparent 120deg),
+            conic-gradient(from 0deg at 50% 50%, transparent 0deg, rgba(56,232,255,.06) 90deg, transparent 180deg);
+        }
+        .yh-brand { gap: 20px; }
+        .yh-logo-wrap { width: 66px; height: 66px; flex-basis: 66px; }
+        .yh-logo {
+          width: 66px; height: 66px; padding: 3px;
+          background: radial-gradient(circle, #ffffff 62%, #e4f6ff 100%);
+          box-shadow: 0 0 0 2px rgba(56,232,255,.6), 0 0 24px rgba(56,232,255,.45);
+        }
+        .yh-logo-ring { background: conic-gradient(from 0deg, #38e8ff, #c9f7ff, transparent 60%, #38e8ff); }
+        .yh-org, .yh-tagline { font-family: "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; color: #fff; }
+        .yh-org { font-size: clamp(17px, 1.7vw, 25px); font-weight: 700; letter-spacing: 2.6px; line-height: 1.1; }
+        .yh-org-type { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: rgba(225,246,255,.85); font-size: 10.5px; letter-spacing: 4.2px; }
+        .yh-org-type::before { content: ""; width: 18px; height: 1px; background: #38e8ff; box-shadow: 0 0 8px #38e8ff; }
+        .yh-tagline { font-size: clamp(32px, 3.3vw, 42px); font-weight: 700; letter-spacing: -.4px; line-height: 1.12; }
+        .yh-org .yh-h3d-inner, .yh-tagline .yh-h3d-inner, .yh-value-title .yh-h3d-inner { text-shadow: 0 2px 6px rgba(0,0,0,.55), 0 0 22px rgba(56,232,255,.18); }
+        .yh-tagline .yh-h3d-inner .yh-gold {
+          background: linear-gradient(90deg, #ffffff 0%, #c9f7ff 35%, #ffffff 55%, #c9f7ff 80%, #ffffff 100%);
+          background-size: 200% auto; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+          text-shadow: none; filter: drop-shadow(0 2px 5px rgba(0,0,0,.5)) drop-shadow(0 0 14px rgba(56,232,255,.35));
+        }
+        .yh-description { color: rgba(255,255,255,.92); text-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 12px rgba(2,8,18,.9); }
+        .yh-hud-status, .yh-copy { text-shadow: 0 1px 3px rgba(0,0,0,.85); }
+        .yh-tk-cls { color: #ffffff; font-weight: 600; text-shadow: 0 0 10px rgba(56,232,255,.7); }
+        .yh-code-dot.yellow { color: #7dffb3; }
+        .yh-code-status-right { color: #e8faff; text-shadow: 0 0 8px rgba(56,232,255,.6); }
+        .yh-hud-status { color: rgba(225,246,255,.8); }
+        .yh-hud-status time { color: #ffffff; text-shadow: 0 0 8px rgba(56,232,255,.6); }
+        .yh-value-icon { color: #8ff3ff; }
+        .yh-value:hover .yh-value-icon { filter: drop-shadow(0 0 14px rgba(56,232,255,.85)); }
+        .yh-value-text { color: rgba(230,245,255,.8); font-size: 9px; }
+        .yh-copy { color: rgba(255,255,255,.55); }
+        /* Sci-fi display face for the tagline */
+        .yh-tagline { font-family: "Orbitron", "Segoe UI", sans-serif; font-weight: 700; font-size: clamp(22px, 2.3vw, 31px); line-height: 1.3; letter-spacing: .8px; }
 
         /* ================= RIGHT SIDE ================= */
         .yh-right { position: relative; width: 42.9%; min-height: 100vh; background: #fff; display: flex; align-items: center; justify-content: center; padding: 38px 25px; overflow: hidden; }
@@ -1144,23 +1417,45 @@ export default function LoginPage() {
 
         .yh-card-glow { position: absolute; inset: 0; border-radius: 18px; background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(201,154,50,.13), transparent 45%); opacity: 0; transition: opacity .3s ease; pointer-events: none; z-index: 0; }
 
-        .yh-language { position: absolute; right: 24px; top: 31px; height: 36px; min-width: 120px; padding: 0 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid #e4e4e4; border-radius: 10px; color: #555; background: #fff; font-size: 12px; font-weight: 500; transition: all .25s ease; cursor: pointer; z-index: 1; }
-        .yh-language:hover { border-color: #D2A23A; background: #FCF5E7; color: #8A6A1E; transform: translateY(-2px); box-shadow: 0 8px 18px rgba(201,154,50,.22); }
-        .yh-language-flag { font-size: 15px; line-height: 1; }
-        .yh-language-arrow { font-size: 9px; color: #555; transition: transform .25s ease; }
-        .yh-language:hover .yh-language-arrow { transform: rotate(180deg); }
 
-        .yh-header { margin-top: 61px; margin-bottom: 27px; text-align: center; perspective: 900px; position: relative; z-index: 1; }
+        .yh-header { margin-top: 38px; margin-bottom: 27px; text-align: center; perspective: 900px; position: relative; z-index: 1; }
         .yh-avatar {
-          position: relative; width: 78px; height: 78px; margin: 0 auto 20px;
+          position: relative; width: 104px; height: 104px; margin: 0 auto 22px;
           border-radius: 50%; display: flex; align-items: center; justify-content: center;
-          color: #C3942C; background: linear-gradient(135deg, #FCF5E7, #F7EBCF);
-          box-shadow: 0 12px 28px rgba(196,148,44,.26), inset 0 0 0 1px rgba(255,255,255,.7);
           animation: yh-avatar-float 6.5s ease-in-out infinite;
+          cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; outline: none;
         }
-        .yh-avatar::before { content: ""; position: absolute; inset: -5px; border-radius: 50%; background: conic-gradient(from 0deg, #D2A23A, #F2D48A, transparent 55%, #D2A23A); animation: yh-avatar-ring 8s linear infinite; z-index: -1; opacity: .9; filter: blur(1px); }
-        .yh-avatar::after { content: ""; position: absolute; inset: -11px; border-radius: 50%; border: 1px dashed rgba(210,166,58,.45); animation: yh-avatar-ring 15s linear infinite reverse; }
-        @keyframes yh-avatar-ring { to { transform: rotate(360deg); } }
+        .yh-avatar:active { cursor: grabbing; }
+        .yh-avatar:focus-visible { outline: 2px solid rgba(210,162,58,.6); outline-offset: 6px; }
+        /* 3D coin */
+        .yh-avatar-stage { position: absolute; inset: 0; perspective: 420px; border-radius: 50%; }
+        .yh-avatar-spin { position: absolute; inset: 0; transform-style: preserve-3d; will-change: transform; }
+        .yh-coin-edge {
+          position: absolute; inset: 1.5px; border-radius: 50%;
+          background: radial-gradient(circle closest-side, #9c6c1a 0 72%, #e0b456 86%, #f8e0a0 93%, #8a5f15 100%);
+        }
+        .yh-coin-edge.alt { background: radial-gradient(circle closest-side, #7d5412 0 72%, #b98a33 86%, #d9b768 93%, #6a470d 100%); }
+        .yh-coin-face {
+          position: absolute; inset: 0; border-radius: 50%; overflow: hidden;
+          backface-visibility: hidden; -webkit-backface-visibility: hidden;
+          transform: translateZ(var(--z));
+          background: radial-gradient(circle closest-side, #FFFDF7 0 55%, #F6EAD0 96%, transparent 98%);
+        }
+        .yh-coin-face.back { transform: rotateY(180deg) translateZ(var(--z)); }
+        .yh-coin-face img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; -webkit-user-drag: none; }
+        .yh-coin-gold { opacity: var(--co, 0); }
+        .yh-coin-shade { position: absolute; inset: 0; border-radius: 50%; pointer-events: none; background: rgba(8, 18, 36, var(--dk, 0)); }
+        .yh-avatar-shine {
+          position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+          background: linear-gradient(105deg, transparent 36%, rgba(255,255,255,.85) 50%, transparent 64%);
+          background-size: 260% 100%; background-position: var(--sx, 50%) 0; opacity: var(--so, 0);
+          mix-blend-mode: soft-light;
+        }
+        .yh-coin-ground {
+          position: absolute; left: 50%; bottom: -18px; width: 88px; height: 14px; margin-left: -44px; border-radius: 50%;
+          background: radial-gradient(ellipse at center, rgba(16,43,73,.34), rgba(16,43,73,0) 70%);
+          transform: scaleX(var(--shx, 1)); filter: blur(1.5px); pointer-events: none;
+        }
         @keyframes yh-avatar-float { 0%, 100% { transform: translateY(0) rotateY(0deg); } 50% { transform: translateY(-5px) rotateY(0deg); } }
         .yh-welcome { margin: 0; color: #102B49; font-family: Georgia, "Times New Roman", serif; font-size: 28px; line-height: 1.2; font-weight: 700; letter-spacing: -.3px; }
         .yh-subtitle { margin: 8px 0 0; color: #777; font-size: 12.5px; line-height: 1.5; }
@@ -1278,7 +1573,6 @@ export default function LoginPage() {
           .yh-right { min-height: auto; padding: 30px 20px; }
           .yh-aurora { opacity: .6; }
           .yh-streams { opacity: .5; }
-          .yh-soundwave { display: none; }
           .yh-tron { display: none; }
         }
         @media (max-width: 520px) {
@@ -1291,7 +1585,7 @@ export default function LoginPage() {
           .yh-code-wrap { max-width: 100%; }
           .yh-code-window { font-size: 10px; }
         }
-        @media (max-height: 720px) and (min-width: 901px) { .yh-code-wrap { display: none; } .yh-soundwave { display: none; } }
+        @media (max-height: 720px) and (min-width: 901px) { .yh-code-wrap { display: none; } }
 
         /* Reduce cursor: none on touch devices */
         @media (hover: none) {
@@ -1302,11 +1596,14 @@ export default function LoginPage() {
 
         /* ================= REDUCED MOTION ================= */
         @media (prefers-reduced-motion: reduce) {
-          .yh-h3d, .yh-avatar, .yh-code-3d, .yh-code-status-dot, .yh-caret,
+          .yh-holo-scan { display: none; }
+          .yh-hud-dot { animation: none !important; }
+          .yh-hud-beam { display: none; }
+          .yh-h3d, .yh-avatar, .yh-code-3d, .yh-code-status-dot, .yh-code-window,
           .yh-bg, .yh-aurora, .yh-logo-ring, .yh-logo-ring-2, .yh-logo-ring-3,
-          .yh-avatar::before, .yh-avatar::after, .yh-gold-line, .yh-gold-line::after,
+          .yh-gold-line, .yh-gold-line::after,
           .yh-shield, .yh-error-dot, .yh-sparkle, .yh-stream, .yh-ring,
-          .yh-card::before, .yh-signin::after, .yh-soundwave span,
+          .yh-card::before, .yh-signin::after,
           .yh-gold, .yh-cloud, .yh-tron-plane, .yh-ray, .yh-underline path,
           .yh-checkmark path, .yh-ripple, .yh-card.shaking { animation: none !important; }
           .yh-h3d-inner { transform: none !important; }
@@ -1335,17 +1632,19 @@ export default function LoginPage() {
           <LightRays />
           <TronFloor />
           <div className="yh-noise" aria-hidden="true" />
+          <div className="yh-holo-grid" aria-hidden="true" />
+          <div className="yh-holo-scan" aria-hidden="true" />
 
           <div className="yh-brand">
             <div className="yh-logo-wrap">
               <div className="yh-logo-ring" aria-hidden="true" />
               <div className="yh-logo-ring-2" aria-hidden="true" />
               <div className="yh-logo-ring-3" aria-hidden="true" />
-              <img className="yh-logo" src={LOGO_URL} alt="Yangkhor Logo" />
+              <img className="yh-logo" src={LOGO_URL} alt="Yang Khor Logo" />
             </div>
             <div className="yh-brand-text">
               <Header3D as="h1" className="yh-org" tilt={7} float={3}>
-                YANGKHOR PRIVATE LIMITED
+                YANG KHOR PRIVATE LIMITED
               </Header3D>
               <p className="yh-org-type">HUMAN RESOURCE OFFICE</p>
             </div>
@@ -1361,26 +1660,27 @@ export default function LoginPage() {
               <path d="M2 8 C 40 2, 90 12, 140 6 S 220 2, 238 8" stroke="url(#ugrad)" strokeWidth="2.5" strokeLinecap="round" />
               <defs>
                 <linearGradient id="ugrad" x1="0" y1="0" x2="240" y2="0" gradientUnits="userSpaceOnUse">
-                  <stop offset="0" stopColor="#D2A23A" />
-                  <stop offset="0.5" stopColor="#F2D48A" />
-                  <stop offset="1" stopColor="#D2A23A" />
+                  <stop offset="0" stopColor="#38E8FF" />
+                  <stop offset="0.5" stopColor="#FFFFFF" />
+                  <stop offset="1" stopColor="#38E8FF" />
                 </linearGradient>
               </defs>
             </svg>
             <p className="yh-description">
-              Yangkhor HRO System streamlines HR processes, empowers our people and supports a high-performing public service.
+              Yang Khor HRO System streamlines HR processes, empowers our people and supports a high-performing public service.
             </p>
             <CodeTyper3D />
           </div>
 
           <div className="yh-bottom">
+            <HudStatus />
             <div className="yh-values">
-              <Value delay={0}    icon={<PeopleIcon />}     title="PEOPLE FIRST" text="Our people are at the heart of everything we do." />
-              <Value delay={0.35} icon={<IntegrityIcon />}  title="INTEGRITY"    text="We act with honesty, transparency and accountability." />
-              <Value delay={0.7}  icon={<ExcellenceIcon />} title="EXCELLENCE"   text="We strive for excellence and continuous improvement." />
-              <Value delay={1.05} icon={<ServiceIcon />}    title="SERVICE"      text="We are committed to delivering quality service." />
+              <Value delay={0}    icon={<PeopleIcon />}     index={1} title="PEOPLE FIRST" text="Our people are at the heart of everything we do." />
+              <Value delay={0.35} icon={<IntegrityIcon />}  index={2} title="INTEGRITY"    text="We act with honesty, transparency and accountability." />
+              <Value delay={0.7}  icon={<ExcellenceIcon />} index={3} title="EXCELLENCE"   text="We strive for excellence and continuous improvement." />
+              <Value delay={1.05} icon={<ServiceIcon />}    index={4} title="SERVICE"      text="We are committed to delivering quality service." />
             </div>
-            <div className="yh-copy">© 2025 Yangkhor HRO. All rights reserved.</div>
+            <div className="yh-copy">© 2025 Yang Khor HRO. All rights reserved.</div>
           </div>
         </section>
 
@@ -1395,18 +1695,12 @@ export default function LoginPage() {
           <div className={`yh-card ${shaking ? "shaking" : ""}`} ref={cardRef}>
             <div className="yh-card-glow" ref={glowRef} aria-hidden="true" />
 
-            <div className="yh-language">
-              <span className="yh-language-flag">🇹</span>
-              <span>English</span>
-              <span className="yh-language-arrow">▼</span>
-            </div>
-
             <div className="yh-header">
-              <div className="yh-avatar"><UserIcon size={42} /></div>
+              <AvatarFlip />
               <Header3D as="h2" className="yh-welcome" tilt={9} float={4}>
                 Welcome Back
               </Header3D>
-              <p className="yh-subtitle">Sign in to access your Yangkhor HRO account</p>
+              <p className="yh-subtitle">Sign in to access your Yang Khor HRO account</p>
             </div>
 
             <form className="yh-form" onSubmit={handleLogin}>

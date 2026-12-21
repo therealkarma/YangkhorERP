@@ -1,8 +1,28 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import {
+  Briefcase, CalendarDays, Clock3, CalendarCheck2, CalendarRange, CalendarPlus, CalendarMinus, Baby, Send,
+} from 'lucide-react';
+import LeaveRequestForm from './LeaveRequestForm';
+import { refreshNotifications } from './NotificationBell';
+import ThemedSelect from './ThemedSelect';
+import ThemeButton from './ThemeButton';
+import { appAlert } from './AppDialog';
+import UserAvatar from './UserAvatar';
+
+// Applying for leave is switched off for now: the button shows a "coming soon" message
+// while leave status and history stay viewable. Set to true to open the leave form again.
+const APPLY_LEAVE_READY = false;
+const showApplyComingSoon = () => appAlert({
+  tone: 'info',
+  title: 'Leave application is coming soon',
+  message: "We're putting the finishing touches on online leave applications. You can still check your leave balances and request status here.",
+  confirmText: 'Got it',
+});
 
 // CHANGE 1: Updated API URL to Server IP for production access
-const API_BASE_URL = 'http://127.0.0.1:8000';
+const API_BASE_URL = API_ORIGIN;
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -54,6 +74,14 @@ const formatDate = (dateStr) => {
   }
 };
 
+const fmtDays = (n) => {
+  const v = Number(n) || 0;
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
+};
+
+// Balance colour: overdrawn / running low / healthy
+const balanceTone = (n) => (n < 0 ? 'neg' : n <= 2 ? 'low' : 'ok');
+
 const getStatusMeta = (status) => {
   switch (status) {
     case 'APPROVED':
@@ -95,19 +123,17 @@ const LeaveApplication = () => {
   // NEW STATE FOR ALL EMPLOYEE BALANCES
   const [allBalances, setAllBalances] = useState([]);
   const [balancesLoading, setBalancesLoading] = useState(false);
+  const [balanceSearch, setBalanceSearch] = useState('');
 
   // NEW STATE FOR ADJUSTMENT MODAL
   const [showAdjustModal, setShowAdjustModal] = useState(false);
   const [adjustData, setAdjustData] = useState({ userId: null, name: '', leaveType: 'ANNUAL_TAKEN', days: '' });
 
-  const [leaveType, setLeaveType] = useState('CASUAL');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [days, setDays] = useState('');
-  const [reason, setReason] = useState('');
-  const [file, setFile] = useState(null);
+  // Leave request form (modal) and "My Leave History" filter
+  const [showApplyForm, setShowApplyForm] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState('ALL');
+  const myUserId = String(localStorage.getItem('user_id') || '');
 
-  const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState(null);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [updatingId, setUpdatingId] = useState(null);
@@ -160,6 +186,59 @@ const LeaveApplication = () => {
     }
   };
 
+  // STAFF LEAVE REPORT: search, totals and CSV export
+  const filteredBalances = useMemo(() => {
+    const term = balanceSearch.trim().toLowerCase();
+    if (!term) return allBalances;
+    return allBalances.filter((e) =>
+      [e.name, e.username, e.employee_id, e.email, e.contact, e.designation, e.department]
+        .some((v) => String(v || '').toLowerCase().includes(term))
+    );
+  }, [allBalances, balanceSearch]);
+
+  const balanceStats = useMemo(() => {
+    const sum = (k) => filteredBalances.reduce((t, e) => t + (Number(e[k]) || 0), 0);
+    return {
+      staff: filteredBalances.length,
+      earned: sum('annual_earned'),
+      taken: sum('total_taken'),
+      annualTaken: sum('annual_taken'),
+      casualTaken: sum('casual_taken'),
+      medicalTaken: sum('medical_taken'),
+      overdrawn: filteredBalances.filter((e) => e.annual_balance < 0 || e.casual_balance < 0).length,
+    };
+  }, [filteredBalances]);
+
+  const exportBalancesCsv = () => {
+    const generated = new Date().toLocaleDateString('en-GB');
+    const header = ['Employee ID', 'Name', 'Contact', 'Email', 'Designation', 'Gender', 'Department',
+      'Annual Leave Accumulated', 'Annual Leave Availed', 'Annual Leave Balance',
+      'Casual Leave Provided', 'Casual Leave Availed', 'Casual Leave Balance',
+      'Medical Leave', 'Generated Date'];
+    const cell = (v) => {
+      const t = String(v ?? '');
+      // quote, and stop spreadsheet apps from treating text as a formula
+      const safe = /^[=+\-@]/.test(t) && Number.isNaN(Number(t)) ? `'${t}` : t;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const rows = filteredBalances.map((e) => [
+      e.employee_id, e.name, e.contact, e.email, e.designation, e.gender, e.department,
+      e.annual_earned, e.annual_taken, e.annual_balance,
+      e.casual_limit, e.casual_taken, e.casual_balance,
+      e.medical_taken, generated,
+    ]);
+    const csv = [header, ...rows].map((r) => r.map(cell).join(',')).join('\r\n');
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Staff_Leave_Report_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   // FUNCTIONS FOR ADJUSTMENT MODAL
   const handleOpenAdjust = (emp) => {
     setAdjustData({ 
@@ -207,45 +286,6 @@ const LeaveApplication = () => {
     }
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-
-    if (['MEDICAL', 'MATERNITY', 'PATERNITY'].includes(leaveType) && !file) {
-      showToast(`Document upload is required for ${formatLeaveType(leaveType)} leave`, 'error');
-      setLoading(false);
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append('leave_type', leaveType);
-    formData.append('start_date', startDate);
-    formData.append('end_date', endDate);
-    formData.append('number_of_days', days);
-    formData.append('reason', reason);
-    if (file) formData.append('document', file);
-
-    try {
-      await axios.post(`${API_BASE_URL}/api/leaves/create/`, formData, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('access_token')}`,
-          'Content-Type': 'multipart/form-data',
-        },
-      });
-      showToast('Leave application submitted successfully', 'success');
-      fetchData(); 
-      setStartDate('');
-      setEndDate('');
-      setDays('');
-      setReason('');
-      setFile(null);
-    } catch (err) {
-      showToast(err.response?.data?.error || 'Failed to apply', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleStatusChange = async (id, newStatus) => {
     setUpdatingId(id);
     try {
@@ -255,6 +295,7 @@ const LeaveApplication = () => {
         { headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}` } }
       );
       showToast(`Application ${newStatus.toLowerCase()}`, 'success');
+      refreshNotifications();
       fetchData(); 
       if (isAdminView) fetchAllBalances(); // Refresh balances after approval/rejection
     } catch (err) {
@@ -264,79 +305,61 @@ const LeaveApplication = () => {
     }
   };
 
-  const requiresDoc = ['MEDICAL', 'MATERNITY', 'PATERNITY'].includes(leaveType);
 
   /* ---------------- Derived ---------------- */
+  // My own requests, and requests where a colleague handed their tasks to me.
+  const myApplications = useMemo(
+    () => applications.filter((a) => String(a.employee) === myUserId),
+    [applications, myUserId]
+  );
+  const myHistory = useMemo(
+    () => (historyFilter === 'ALL' ? myApplications : myApplications.filter((a) => a.status === historyFilter)),
+    [myApplications, historyFilter]
+  );
+  const handoversToMe = useMemo(
+    () => applications.filter((a) => String(a.handover_to) === myUserId),
+    [applications, myUserId]
+  );
+
+  const handleLeaveSubmitted = () => {
+    setShowApplyForm(false);
+    showToast('Leave request submitted. You will be notified once it is reviewed.', 'success');
+    refreshNotifications();
+    fetchData();
+    if (isAdminView) fetchAllBalances();
+  };
+
   const filteredApplications = useMemo(() => {
     if (statusFilter === 'ALL') return applications;
     return applications.filter((a) => a.status === statusFilter);
   }, [applications, statusFilter]);
 
-  const leaveTypeOptions = [
-    { value: 'CASUAL', label: 'Casual Leave' },
-    { value: 'ANNUAL', label: 'Annual Leave' },
-    { value: 'MEDICAL', label: 'Medical Leave' },
-    { value: 'BEREAVEMENT', label: 'Bereavement Leave' },
-    ...(userGender === 'FEMALE' ? [{ value: 'MATERNITY', label: 'Maternity Leave' }] : []),
-    ...(userGender === 'MALE' ? [{ value: 'PATERNITY', label: 'Paternity Leave' }] : []),
-  ];
-
   /* ---------------- Balance cards ---------------- */
-  const balanceCards = [];
+  // Casual / paternity / maternity: total, taken and what is left (can go negative).
+  // Annual: days accumulated = earned so far minus taken.
+  const num = (v) => Number(v) || 0;
+  const quotaCards = [];
+  let annualCard = null;
   if (balance) {
     if (balance.casual) {
-      balanceCards.push({
-        key: 'casual',
-        label: 'CASUAL LEAVE',
-        sub: `Limit: ${balance.casual.limit}`,
-        left: balance.casual.left,
-        total: balance.casual.earned, 
-        icon: icons.calendar,
-        color: '#3B82F6',
-        bg: '#DBEAFE',
-        gradient: 'linear-gradient(135deg, #3B82F6, #2563EB)',
-      });
+      const total = num(balance.casual.limit);
+      const taken = num(balance.casual.taken);
+      quotaCards.push({ key: 'casual', title: 'Casual Leave', icon: Briefcase, total, taken, left: total - taken });
     }
-    
     if (balance.annual) {
-      balanceCards.push({
-        key: 'annual',
-        label: 'ANNUAL LEAVE',
-        sub: `Earned: ${balance.annual.earned} / Limit: ${balance.annual.limit}`, 
-        left: balance.annual.left,       
-        total: balance.annual.earned,    
-        icon: icons.briefcase,
-        color: '#8B5CF6',
-        bg: '#EDE9FE',
-        gradient: 'linear-gradient(135deg, #8B5CF6, #6D28D9)',
-      });
+      const earned = num(balance.annual.earned);
+      const taken = num(balance.annual.taken);
+      annualCard = { earned, taken, cap: num(balance.annual.limit), accumulated: earned - taken };
     }
-
     if (userGender === 'MALE' && balance.paternity) {
-      balanceCards.push({
-        key: 'paternity',
-        label: 'PATERNITY LEAVE',
-        sub: `Limit: ${balance.paternity.limit}`,
-        left: balance.paternity.left,
-        total: balance.paternity.earned,
-        icon: icons.baby,
-        color: '#10B981',
-        bg: '#D1FAE5',
-        gradient: 'linear-gradient(135deg, #10B981, #059669)',
-      });
+      const total = num(balance.paternity.earned || balance.paternity.limit);
+      const taken = num(balance.paternity.taken);
+      quotaCards.push({ key: 'paternity', title: 'Paternity Leave', icon: Baby, total, taken, left: total - taken });
     }
     if (userGender === 'FEMALE' && balance.maternity) {
-      balanceCards.push({
-        key: 'maternity',
-        label: 'MATERNITY LEAVE',
-        sub: `Limit: ${balance.maternity.limit}`,
-        left: balance.maternity.left,
-        total: balance.maternity.earned,
-        icon: icons.baby,
-        color: '#EC4899',
-        bg: '#FCE7F3',
-        gradient: 'linear-gradient(135deg, #EC4899, #DB2777)',
-      });
+      const total = num(balance.maternity.earned || balance.maternity.limit);
+      const taken = num(balance.maternity.taken);
+      quotaCards.push({ key: 'maternity', title: 'Maternity Leave', icon: Baby, total, taken, left: total - taken });
     }
   }
 
@@ -366,9 +389,46 @@ const LeaveApplication = () => {
         .lv-eyebrow { color: var(--gold); font-size: 10px; font-weight: 700; letter-spacing: 1.6px; margin-bottom: 7px; }
         .lv-title { margin: 0; color: var(--navy); font-family: Georgia, "Times New Roman", serif; font-size: 30px; line-height: 1.15; font-weight: 700; }
         .lv-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-        .lv-rule { width: 54px; height: 3px; background: var(--gold); margin-top: 16px; position: relative; }
-        .lv-rule::after { content: ""; position: absolute; right: -6px; top: -3px; width: 8px; height: 8px; border: 1px solid var(--gold); transform: rotate(45deg); }
+        .lv-rule { width: 72px; height: 2px; margin-top: 16px; position: relative; border-radius: 2px; background: linear-gradient(90deg, #38b6e8, rgba(42, 154, 203, 0)); }
+        .lv-rule::after { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; background: #38b6e8; transform: rotate(45deg); box-shadow: 0 0 8px rgba(56, 182, 232, .7); }
         
+        .lv-header-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+        .lv-apply-btn { display: inline-flex; align-items: center; gap: 9px; height: 46px; padding: 0 22px; margin-top: 6px; border: 0; border-radius: 11px; background: linear-gradient(100deg, #2d358b, #2f5ea8 55%, #2a9acb); color: #fff; font-size: 13px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; cursor: pointer; box-shadow: 0 10px 22px rgba(45, 53, 139, .28); transition: transform .18s ease, box-shadow .18s ease; font-family: inherit; }
+        .lv-apply-btn:hover { transform: translateY(-2px); box-shadow: 0 14px 28px rgba(45, 53, 139, .34); }
+        .lv-apply-btn:focus-visible { outline: 2px solid #2a9acb; outline-offset: 3px; }
+
+        .lv-stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-bottom: 24px; }
+        .lv-stat-card { position: relative; overflow: hidden; padding: 22px 26px 20px; border-radius: 14px; background: #fff; border: 1px solid rgba(45, 53, 139, .1); box-shadow: 0 6px 22px rgba(31, 37, 102, .06); animation: lv-fadein .5s ease both; display: flex; flex-direction: column; }
+        .lv-stat-card::after { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 3px; background: linear-gradient(90deg, #2d358b, #2a9acb); opacity: .85; }
+        .lv-stat-card.annual::after { background: linear-gradient(90deg, #2a9acb, #e8b923); }
+        .lv-stat-title { margin: 0 0 18px; display: flex; align-items: center; gap: 11px; color: #1b2150; font-size: 17px; font-weight: 700; }
+        .lv-stat-title-icon { width: 34px; height: 34px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, #2d358b, #2a9acb); box-shadow: 0 6px 14px rgba(45, 53, 139, .22); }
+        .lv-stat-title-icon.annual { background: linear-gradient(135deg, #2a9acb, #38b6e8); box-shadow: 0 6px 14px rgba(42, 154, 203, .25); }
+        .lv-stat-title-icon.maternity, .lv-stat-title-icon.paternity { background: linear-gradient(135deg, #b98d0f, #e8b923); box-shadow: 0 6px 14px rgba(232, 185, 35, .3); }
+        .lv-stat-cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+        .lv-stat-col { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+        .lv-stat-col:first-child { align-items: flex-start; text-align: left; }
+        .lv-stat-col:last-child { align-items: flex-end; text-align: right; }
+        .lv-stat-ico.total { color: #2d358b; }
+        .lv-stat-ico.taken { color: #d9a400; }
+        .lv-stat-ico.left { color: #16a34a; }
+        .lv-stat-ico.left.neg { color: #dc2626; }
+        .lv-stat-col-label { color: #5f668f; font-size: 13px; font-weight: 500; }
+        .lv-stat-col-value { color: #1b2150; font-size: 30px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+        .lv-stat-col-value.pos { color: #15803d; }
+        .lv-stat-col-value.zero { color: #92400e; }
+        .lv-stat-col-value.neg { color: #dc2626; }
+        .lv-stat-meter { margin-top: 18px; height: 6px; border-radius: 999px; background: #eef1f8; overflow: hidden; }
+        .lv-stat-meter-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #2d358b, #2a9acb); transition: width .8s cubic-bezier(.22,.61,.36,1); }
+        .lv-stat-meter-fill.over { background: linear-gradient(90deg, #f87171, #dc2626); }
+        .lv-stat-hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 4px 0 8px; }
+        .lv-stat-hero-value { color: #1b2150; font-size: 40px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+        .lv-stat-hero-value.neg { color: #dc2626; }
+        .lv-stat-hero-label { color: #5f668f; font-size: 13.5px; font-weight: 500; }
+        .lv-stat-chips { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+        .lv-stat-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; background: rgba(42, 154, 203, .08); color: #2d358b; font-size: 12px; }
+        .lv-stat-chip strong { font-variant-numeric: tabular-nums; }
+        .lv-stat-chip.muted { background: #f3f4f6; color: #6b7280; }
         .lv-balance-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
         .lv-balance-card { position: relative; overflow: hidden; padding: 20px; border-radius: 14px; background: #fff; border: 1px solid var(--line); box-shadow: 0 4px 18px rgba(20, 43, 62, .05); transition: transform .2s ease, box-shadow .2s ease; animation: lv-fadein .5s ease both; }
         .lv-balance-card:hover { transform: translateY(-3px); box-shadow: 0 14px 32px rgba(20, 43, 62, .1); }
@@ -463,6 +523,52 @@ const LeaveApplication = () => {
         .lv-toast.error   { background: #DC2626; }
         @keyframes lv-toastin { from { opacity: 0; transform: translateY(12px); } to   { opacity: 1; transform: translateY(0); } }
         
+        .lv-handover { display: flex; flex-direction: column; gap: 2px; }
+        .lv-handover-name { color: var(--navy); font-weight: 600; font-size: 12.5px; }
+        .lv-handover-sub { color: #9CA3AF; font-size: 11px; }
+
+        /* Staff leave report */
+        .lv-rep { --yk-indigo: #2d358b; --yk-sky: #2a9acb; --yk-gold: #e8b923; }
+        .lv-rep-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        .lv-rep-search { width: 290px; height: 40px; padding: 0 14px; }
+        .lv-rep-search:focus { border-color: var(--yk-sky); box-shadow: 0 0 0 3px rgba(42, 154, 203, .15); }
+        .lv-rep-export { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border: 0; border-radius: 10px; background: linear-gradient(100deg, var(--yk-indigo), var(--yk-sky)); color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer; box-shadow: 0 6px 16px rgba(45, 53, 139, .24); transition: transform .18s ease, box-shadow .18s ease; }
+        .lv-rep-export:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 22px rgba(45, 53, 139, .3); }
+        .lv-rep-export:disabled { opacity: .55; cursor: not-allowed; }
+        .lv-rep-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); }
+        .lv-rep-stat { background: #fff; padding: 16px 22px; display: flex; flex-direction: column; gap: 3px; position: relative; }
+        .lv-rep-stat::before { content: ""; position: absolute; left: 22px; top: 0; width: 28px; height: 2px; background: var(--yk-sky); }
+        .lv-rep-stat.warn::before { background: #EF4444; }
+        .lv-rep-stat-label { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
+        .lv-rep-stat-value { color: var(--yk-indigo); font-size: 24px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+        .lv-rep-stat.warn .lv-rep-stat-value { color: #DC2626; }
+        .lv-rep-stat-sub { color: #9CA3AF; font-size: 11px; }
+        .lv-rep-table { min-width: 1240px; }
+        .lv-rep-table thead tr.lv-rep-groups th { padding: 8px 16px 0; background: #fff; border-bottom: 0; }
+        .lv-rep-table thead th.grp { text-align: center; font-size: 10px; letter-spacing: 1px; }
+        .lv-rep-table thead th.grp span, .lv-rep-table thead th.grp { color: var(--yk-indigo); }
+        .lv-rep-table thead th.grp.annual { box-shadow: inset 0 -2px 0 var(--yk-indigo); }
+        .lv-rep-table thead th.grp.casual { box-shadow: inset 0 -2px 0 var(--yk-sky); }
+        .lv-rep-table thead th.grp.medical { box-shadow: inset 0 -2px 0 var(--yk-gold); }
+        .lv-rep-table th.num, .lv-rep-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+        .lv-rep-table th.center, .lv-rep-table td.center { text-align: center; }
+        .lv-rep-table thead th.annual { background: rgba(45, 53, 139, .04); }
+        .lv-rep-table thead th.casual { background: rgba(42, 154, 203, .05); }
+        .lv-rep-table thead th.medical { background: rgba(232, 185, 35, .07); }
+        .lv-rep-name { color: var(--navy); font-weight: 600; }
+        .lv-rep-sub { color: #9CA3AF; font-size: 11px; margin-top: 2px; }
+        .lv-rep-mono { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; color: #374151; }
+        .lv-rep-missing { color: #C0C4CC; font-style: italic; font-family: "Segoe UI", sans-serif; font-size: 11.5px; }
+        .lv-rep-bal { display: inline-block; min-width: 46px; padding: 3px 9px; border-radius: 999px; font-weight: 700; font-size: 12px; text-align: center; }
+        .lv-rep-bal.ok { background: #DCFCE7; color: #166534; }
+        .lv-rep-bal.low { background: #FEF3C7; color: #92400E; }
+        .lv-rep-bal.neg { background: #FEE2E2; color: #B91C1C; }
+        .lv-rep-adjust { padding: 6px 14px; border: 1px solid rgba(45, 53, 139, .35); border-radius: 8px; background: #fff; color: var(--yk-indigo); font-size: 11.5px; font-weight: 600; cursor: pointer; transition: background .18s ease, color .18s ease; }
+        .lv-rep-adjust:hover { background: linear-gradient(100deg, var(--yk-indigo), var(--yk-sky)); color: #fff; border-color: transparent; }
+        .lv-spinner { width: 30px; height: 30px; border-radius: 50%; border: 3px solid var(--line); border-top-color: #2a9acb; animation: lv-rep-spin .8s linear infinite; }
+        @keyframes lv-rep-spin { to { transform: rotate(360deg); } }
+        @media (max-width: 900px) { .lv-rep-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .lv-rep-search { width: 100%; } .lv-rep-tools { width: 100%; } }
+
         /* Modal Styles */
         .lv-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 1000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(2px); }
         .lv-modal-card { background: #fff; padding: 24px; border-radius: 14px; width: 90%; max-width: 400px; box-shadow: 0 20px 50px rgba(0,0,0,0.2); }
@@ -472,14 +578,15 @@ const LeaveApplication = () => {
         .lv-btn-save { background: var(--gold); border: none; color: #fff; padding: 8px 16px; border-radius: 8px; cursor: pointer; font-weight: 600; }
         .lv-btn-save:hover { background: #b08525; }
 
-        @media (max-width: 700px) { .lv-form-row { grid-template-columns: 1fr; } .lv-balance-grid { grid-template-columns: 1fr; } .lv-toolbar { flex-direction: column; align-items: stretch; } .lv-filter-select { width: 100%; } }
-        @media (prefers-reduced-motion: reduce) { .lv-balance-card, .lv-toast { animation: none !important; } .lv-balance-card:hover, .lv-submit:hover:not(:disabled), .lv-doc-link:hover { transform: none; } .lv-balance-fill { transition: none; } }
+        @media (max-width: 700px) { .lv-form-row { grid-template-columns: 1fr; } .lv-balance-grid { grid-template-columns: 1fr; } .lv-stat-grid { grid-template-columns: 1fr; } .lv-stat-col-value { font-size: 24px; } .lv-header-row { flex-direction: column; } .lv-apply-btn { width: 100%; justify-content: center; } .lv-toolbar { flex-direction: column; align-items: stretch; } .lv-filter-select { width: 100%; } }
+        @media (prefers-reduced-motion: reduce) { .lv-balance-card, .lv-stat-card, .lv-toast { animation: none !important; } .lv-apply-btn:hover, .lv-balance-card:hover, .lv-submit:hover:not(:disabled), .lv-doc-link:hover { transform: none; } .lv-balance-fill, .lv-stat-meter-fill { transition: none; } }
       `}</style>
 
       <div className="lv-root">
         {/* ============ HEADER ============ */}
-        <div className="lv-header">
-          <div className="lv-eyebrow">YANGKHOR HUMAN RESOURCE OFFICE</div>
+        <div className="lv-header lv-header-row">
+          <div>
+          <div className="lv-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
           <h1 className="lv-title">Leave Application</h1>
           <p className="lv-subtitle">
             {canApproveLeaves
@@ -487,190 +594,75 @@ const LeaveApplication = () => {
               : 'Apply for leave and track your request history.'}
           </p>
           <div className="lv-rule" />
+          </div>
+          {balance && (
+            <ThemeButton variant="primary" size="lg" icon={CalendarCheck2} type="button" className="lv-apply-btn" onClick={() => (APPLY_LEAVE_READY ? setShowApplyForm(true) : showApplyComingSoon())} text="Apply for Leave" />
+          )}
         </div>
 
         {/* ============ APPLY FORM (Visible to Everyone) ============ */}
         {balance && (
           <>
             {/* Balance cards */}
-            <div className="lv-balance-grid">
-              {balanceCards.map((b, i) => {
-                const percent =
-                  b.total > 0 ? Math.min(100, (b.left / b.total) * 100) : 0;
+            <div className="lv-stat-grid">
+              {[quotaCards[0], annualCard && 'annual', ...quotaCards.slice(1)].filter(Boolean).map((c, i) => {
+                if (c === 'annual') {
+                  const a = annualCard;
+                  return (
+                    <section className="lv-stat-card annual" key="annual" style={{ animationDelay: `${i * 0.08}s` }}
+                      aria-label="Annual leave">
+                      <h3 className="lv-stat-title">
+                        <span className="lv-stat-title-icon annual"><CalendarRange size={18} strokeWidth={2} aria-hidden="true" /></span>
+                        Annual Leave
+                      </h3>
+                      <div className="lv-stat-hero">
+                        <span className={`lv-stat-hero-value${a.accumulated < 0 ? ' neg' : ''}`}>{fmtDays(a.accumulated)}</span>
+                        <span className="lv-stat-hero-label">Leave Accumulated</span>
+                      </div>
+                      <div className="lv-stat-chips">
+                        <span className="lv-stat-chip" title="Earned so far: 2.5 days per month worked, plus adjustments">
+                          <CalendarPlus size={14} aria-hidden="true" /> Earned <strong>{fmtDays(a.earned)}</strong>
+                        </span>
+                        <span className="lv-stat-chip">
+                          <CalendarMinus size={14} aria-hidden="true" /> Taken <strong>{fmtDays(a.taken)}</strong>
+                        </span>
+                      </div>
+                    </section>
+                  );
+                }
+                const TitleIcon = c.icon;
+                const usedPct = c.total > 0 ? Math.min(100, (c.taken / c.total) * 100) : 0;
                 return (
-                  <div
-                    className="lv-balance-card"
-                    key={b.key}
-                    style={{
-                      '--accent-bg': b.bg,
-                      '--accent-color': b.color,
-                      '--accent-shadow': `${b.color}33`,
-                      animationDelay: `${i * 0.08}s`,
-                    }}
-                  >
-                    <div className="lv-balance-head">
-                      <div
-                        className="lv-balance-icon"
-                        style={{ background: b.gradient }}
-                      >
-                        <Icon path={b.icon} size={20} />
+                  <section className={`lv-stat-card ${c.key}`} key={c.key} style={{ animationDelay: `${i * 0.08}s` }}
+                    aria-label={c.title}>
+                    <h3 className="lv-stat-title">
+                      <span className={`lv-stat-title-icon ${c.key}`}><TitleIcon size={18} strokeWidth={2} aria-hidden="true" /></span>
+                      {c.title}
+                    </h3>
+                    <div className="lv-stat-cols">
+                      <div className="lv-stat-col">
+                        <CalendarDays className="lv-stat-ico total" size={22} aria-hidden="true" />
+                        <span className="lv-stat-col-label">Total Leave</span>
+                        <span className="lv-stat-col-value">{fmtDays(c.total)}</span>
                       </div>
-                      <div>
-                        <div className="lv-balance-label">{b.label}</div>
-                        <div className="lv-balance-sub">{b.sub}</div>
+                      <div className="lv-stat-col">
+                        <Clock3 className="lv-stat-ico taken" size={22} aria-hidden="true" />
+                        <span className="lv-stat-col-label">Leave Taken</span>
+                        <span className="lv-stat-col-value">{fmtDays(c.taken)}</span>
+                      </div>
+                      <div className="lv-stat-col">
+                        <CalendarCheck2 className={`lv-stat-ico left${c.left < 0 ? ' neg' : ''}`} size={22} aria-hidden="true" />
+                        <span className="lv-stat-col-label">Leave Left</span>
+                        <span className={`lv-stat-col-value${c.left < 0 ? ' neg' : c.left === 0 ? ' zero' : ' pos'}`}>{fmtDays(c.left)}</span>
                       </div>
                     </div>
-                    <div className="lv-balance-value">
-                      <span className="lv-balance-left">
-                        {typeof b.left === 'number'
-                          ? b.left % 1 === 0
-                            ? b.left
-                            : b.left.toFixed(1)
-                          : b.left}
-                      </span>
-                      <span className="lv-balance-total">
-                        / {typeof b.total === 'number'
-                          ? b.total % 1 === 0
-                            ? b.total
-                            : b.total.toFixed(1)
-                          : b.total}{' '}
-                        days left
-                      </span>
+                    <div className="lv-stat-meter" role="img"
+                      aria-label={`${fmtDays(c.taken)} of ${fmtDays(c.total)} days taken`}>
+                      <div className={`lv-stat-meter-fill${c.left < 0 ? ' over' : ''}`} style={{ width: `${usedPct}%` }} />
                     </div>
-                    <div className="lv-balance-bar">
-                      <div
-                        className="lv-balance-fill"
-                        style={{
-                          width: `${percent}%`,
-                          background: b.gradient,
-                        }}
-                      />
-                    </div>
-                  </div>
+                  </section>
                 );
               })}
-            </div>
-
-            {/* Apply form */}
-            <div className="lv-card">
-              <div className="lv-card-head">
-                <h2 className="lv-card-title">
-                  <span className="lv-card-title-icon">
-                    <Icon path={icons.send} size={18} />
-                  </span>
-                  Apply for Leave
-                </h2>
-              </div>
-              <div className="lv-card-body">
-                <form className="lv-form" onSubmit={handleSubmit}>
-                  <div className="lv-field">
-                    <label className="lv-label">Leave Type</label>
-                    <select
-                      className="lv-select"
-                      value={leaveType}
-                      onChange={(e) => setLeaveType(e.target.value)}
-                    >
-                      {leaveTypeOptions.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="lv-form-row">
-                    <div className="lv-field">
-                      <label className="lv-label">Start Date</label>
-                      <input
-                        type="date"
-                        className="lv-input"
-                        value={startDate}
-                        onChange={(e) => setStartDate(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="lv-field">
-                      <label className="lv-label">End Date</label>
-                      <input
-                        type="date"
-                        className="lv-input"
-                        value={endDate}
-                        onChange={(e) => setEndDate(e.target.value)}
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  <div className="lv-field">
-                    <label className="lv-label">Number of Days</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      className="lv-input"
-                      placeholder="e.g. 2.5"
-                      value={days}
-                      onChange={(e) => setDays(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div className="lv-field">
-                    <label className="lv-label">Reason</label>
-                    <textarea
-                      className="lv-textarea"
-                      placeholder="Describe the reason for your leave…"
-                      value={reason}
-                      onChange={(e) => setReason(e.target.value)}
-                    />
-                  </div>
-
-                  {requiresDoc && (
-                    <div className="lv-upload-warning">
-                      <div className="lv-upload-warning-head">
-                        <Icon path={icons.alert} size={15} />
-                        Document upload is required for {formatLeaveType(leaveType)} leave
-                      </div>
-                      <label
-                        className={`lv-upload-drop ${file ? 'has-file' : ''}`}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        <div className="lv-upload-icon">
-                          <Icon path={file ? icons.check : icons.upload} size={19} />
-                        </div>
-                        <div className="lv-upload-text">
-                          {file ? (
-                            <>
-                              Selected: <strong>{file.name}</strong>
-                            </>
-                          ) : (
-                            <>
-                              <strong>Click to upload</strong> a medical report,
-                              birth certificate or relevant document
-                            </>
-                          )}
-                        </div>
-                        <input
-                          type="file"
-                          onChange={(e) => setFile(e.target.files[0])}
-                          style={{ display: 'none' }}
-                        />
-                      </label>
-                      <div className="lv-upload-hint">
-                        Accepted formats: PDF, JPG, PNG — Max size 5MB
-                      </div>
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    className="lv-submit"
-                    disabled={loading}
-                  >
-                    <Icon path={icons.send} size={16} />
-                    {loading ? 'Submitting…' : 'Submit Application'}
-                  </button>
-                </form>
-              </div>
             </div>
 
             {/* User history */}
@@ -679,30 +671,31 @@ const LeaveApplication = () => {
                 <h2 className="lv-section-title">
                   My Leave History
                   <span className="lv-count-pill">
-                    {applications.length} record{applications.length !== 1 ? 's' : ''}
+                    {myApplications.length} record{myApplications.length !== 1 ? 's' : ''}
                   </span>
                 </h2>
-                <select
+                <ThemedSelect size="sm"
                   className="lv-filter-select"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  value={historyFilter}
+                  onChange={(e) => setHistoryFilter(e.target.value)}
+                  aria-label="Filter my leave history by status"
                 >
                   <option value="ALL">All Status</option>
                   <option value="PENDING">Pending</option>
                   <option value="APPROVED">Approved</option>
                   <option value="REJECTED">Rejected</option>
-                </select>
+                </ThemedSelect>
               </div>
-              {filteredApplications.length === 0 ? (
+              {myHistory.length === 0 ? (
                 <div className="lv-empty">
                   <div className="lv-empty-icon">
                     <Icon path={icons.inbox} size={28} />
                   </div>
                   <div style={{ fontWeight: 600, color: '#374151' }}>
-                    No leave applications found
+                    You haven't applied for leave yet
                   </div>
                   <div style={{ fontSize: 12 }}>
-                    Your submitted applications will appear here
+                    Click Apply for Leave to send your first request
                   </div>
                 </div>
               ) : (
@@ -713,12 +706,13 @@ const LeaveApplication = () => {
                         <th>Leave Type</th>
                         <th>Dates</th>
                         <th>Days</th>
+                        <th>Handed over to</th>
                         <th>Status</th>
                         <th>Proof</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredApplications.map((app) => {
+                      {myHistory.map((app) => {
                         const meta = getStatusMeta(app.status);
                         return (
                           <tr key={app.id}>
@@ -730,7 +724,7 @@ const LeaveApplication = () => {
                                     size={13}
                                   />
                                 </span>
-                                {formatLeaveType(app.leave_type)}
+                                {app.leave_type === 'OTHER' && app.other_leave_type ? app.other_leave_type : formatLeaveType(app.leave_type)}
                               </span>
                             </td>
                             <td>
@@ -743,8 +737,18 @@ const LeaveApplication = () => {
                             <td>
                               <span className="lv-days-pill">
                                 <Icon path={icons.calendar} size={12} />
-                                {app.number_of_days}
+                                {fmtDays(app.number_of_days)}
                               </span>
+                            </td>
+                            <td>
+                              {app.handover_to_detail ? (
+                                <span className="lv-handover">
+                                  <span className="lv-handover-name">{app.handover_to_detail.name}</span>
+                                  <span className="lv-handover-sub">{app.handover_to_detail.designation}</span>
+                                </span>
+                              ) : (
+                                <span className="lv-doc-empty">—</span>
+                              )}
                             </td>
                             <td>
                               <span
@@ -785,6 +789,61 @@ const LeaveApplication = () => {
                 </div>
               )}
             </div>
+
+            {/* Tasks handed over to me */}
+            {handoversToMe.length > 0 && (
+              <div className="lv-history-card">
+                <div className="lv-toolbar">
+                  <h2 className="lv-section-title">
+                    Tasks Handed Over to Me
+                    <span className="lv-count-pill">{handoversToMe.length}</span>
+                  </h2>
+                </div>
+                <div className="lv-table-wrap">
+                  <table className="lv-table">
+                    <thead>
+                      <tr>
+                        <th>Colleague</th>
+                        <th>Leave</th>
+                        <th>Dates</th>
+                        <th>Days</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {handoversToMe.map((app) => {
+                        const meta = getStatusMeta(app.status);
+                        return (
+                          <tr key={app.id}>
+                            <td>
+                              <span className="lv-handover">
+                                <span className="lv-handover-name">{app.applicant?.name || app.employee_name}</span>
+                                <span className="lv-handover-sub">{app.applicant?.designation}</span>
+                              </span>
+                            </td>
+                            <td>{app.leave_type === 'OTHER' && app.other_leave_type ? app.other_leave_type : formatLeaveType(app.leave_type)}</td>
+                            <td>
+                              <span className="lv-date-range">
+                                {formatDate(app.start_date)}
+                                <span className="lv-date-arrow">→</span>
+                                {formatDate(app.end_date)}
+                              </span>
+                            </td>
+                            <td><span className="lv-days-pill"><Icon path={icons.calendar} size={12} />{fmtDays(app.number_of_days)}</span></td>
+                            <td>
+                              <span className="lv-status" style={{ background: meta.bg, color: meta.text, border: `1px solid ${meta.border}` }}>
+                                <span className="lv-status-dot" style={{ background: meta.dot }} />
+                                {formatStatus(app.status)}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </>
         )}
 
@@ -909,7 +968,7 @@ const LeaveApplication = () => {
                     {filteredApplications.length} shown
                   </span>
                 </h2>
-                <select
+                <ThemedSelect size="sm" aria-label="Filter by status"
                   className="lv-filter-select"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
@@ -918,7 +977,7 @@ const LeaveApplication = () => {
                   <option value="PENDING">Pending</option>
                   <option value="APPROVED">Approved</option>
                   <option value="REJECTED">Rejected</option>
-                </select>
+                </ThemedSelect>
               </div>
 
               {filteredApplications.length === 0 ? (
@@ -962,7 +1021,7 @@ const LeaveApplication = () => {
                           <tr key={app.id}>
                             <td>
                               <div className="lv-employee-cell">
-                                <div className="lv-emp-avatar">{initials}</div>
+                                <div className="lv-emp-avatar"><UserAvatar src={app.applicant?.profile_picture} gender={app.applicant?.gender} alt="" style={{ width: '100%', height: '100%' }} /></div>
                                 <div>
                                   <div className="lv-emp-name">
                                     {app.employee_name || 'Unknown'}
@@ -994,7 +1053,7 @@ const LeaveApplication = () => {
                             <td>
                               <span className="lv-days-pill">
                                 <Icon path={icons.calendar} size={12} />
-                                {app.number_of_days}
+                                {fmtDays(app.number_of_days)}
                               </span>
                             </td>
                             <td>
@@ -1047,26 +1106,18 @@ const LeaveApplication = () => {
                               {/* UPDATED: Use canApproveLeaves instead of isSuperAdmin */}
                               {canApproveLeaves && app.status === 'PENDING' ? (
                                 <div className="lv-actions">
-                                  <button
+                                  <ThemeButton variant="soft-success" size="xs" icon={<Icon path={icons.check} size={13} />}
                                     className="lv-action lv-action-approve"
                                     onClick={() =>
                                       handleStatusChange(app.id, 'APPROVED')
                                     }
-                                    disabled={updatingId === app.id}
-                                  >
-                                    <Icon path={icons.check} size={13} />
-                                    Approve
-                                  </button>
-                                  <button
+                                    disabled={updatingId === app.id} text="Approve" />
+                                  <ThemeButton variant="soft-danger" size="xs" icon={<Icon path={icons.x} size={13} />}
                                     className="lv-action lv-action-reject"
                                     onClick={() =>
                                       handleStatusChange(app.id, 'REJECTED')
                                     }
-                                    disabled={updatingId === app.id}
-                                  >
-                                    <Icon path={icons.x} size={13} />
-                                    Reject
-                                  </button>
+                                    disabled={updatingId === app.id} text="Reject" />
                                 </div>
                               ) : (
                                 <span className="lv-processed">
@@ -1084,87 +1135,142 @@ const LeaveApplication = () => {
               )}
             </div>
 
-            {/* ================= NEW TABLE: EMPLOYEE LEAVE BALANCES ================= */}
-            {/* Only visible to Super Admins who can adjust balances */}
+            {/* ================= STAFF LEAVE REPORT (per-employee balances) ================= */}
             {canApproveLeaves && (
-              <div className="lv-history-card">
+              <div className="lv-history-card lv-rep">
                 <div className="lv-toolbar">
                   <h2 className="lv-section-title">
-                    Employee Leave Balances
-                    <span className="lv-count-pill">{allBalances.length} employees</span>
+                    Staff Leave Report
+                    <span className="lv-count-pill">{filteredBalances.length} of {allBalances.length} staff</span>
                   </h2>
-                  {balancesLoading && <span style={{fontSize: '12px', color: '#666'}}>Loading...</span>}
+                  <div className="lv-rep-tools">
+                    <input
+                      className="lv-input lv-rep-search"
+                      type="search"
+                      placeholder="Search name, ID, email, designation…"
+                      value={balanceSearch}
+                      onChange={(e) => setBalanceSearch(e.target.value)}
+                      aria-label="Search staff leave report"
+                    />
+                    <ThemeButton variant="primary" size="sm" icon={<Icon path={icons.file} size={15} />}
+                      type="button"
+                      className="lv-rep-export"
+                      onClick={exportBalancesCsv}
+                      disabled={filteredBalances.length === 0} text="Export CSV" />
+                  </div>
                 </div>
-                
-                <div className="lv-table-wrap">
-                  <table className="lv-table" style={{ minWidth: 1100 }}>
-                    <thead>
-                      <tr>
-                        <th>Employee</th>
-                        <th>Department</th>
-                        <th>Annual Earned</th>
-                        <th>Annual Taken</th>
-                        <th>Annual Left</th>
-                        <th>Casual Left</th>
-                        <th>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {allBalances.map((emp) => (
-                        <tr key={emp.id}>
-                          <td>
-                            <div style={{ fontWeight: 600 }}>{emp.name}</div>
-                            <div style={{ fontSize: '11px', color: '#9CA3AF' }}>@{emp.username}</div>
-                          </td>
-                          <td>{emp.department}</td>
-                          
-                          {/* UPDATED: Show Adjustment if exists */}
-                          <td>
-                            <div>{emp.annual_earned.toFixed(1)}</div>
-                            {emp.annual_adjustment && emp.annual_adjustment !== 0 && (
-                              <div style={{ fontSize: '10px', color: '#888' }}>
-                                (Adj: {emp.annual_adjustment > 0 ? '+' : ''}{emp.annual_adjustment})
-                              </div>
-                            )}
-                          </td>
-                          
-                          <td>{emp.annual_taken.toFixed(1)}</td>
-                          <td>
-                            <span style={{ 
-                              fontWeight: 700, 
-                              color: emp.annual_left < 5 ? '#EF4444' : '#16A34A' 
-                            }}>
-                              {emp.annual_left.toFixed(1)}
-                            </span>
-                          </td>
-                          <td>{emp.casual_left.toFixed(1)}</td>
-                          <td>
-                            <button 
-                              onClick={() => handleOpenAdjust(emp)}
-                              style={{
-                                padding: '6px 12px',
-                                background: '#C99A32',
-                                color: 'white',
-                                border: 'none',
-                                borderRadius: '6px',
-                                cursor: 'pointer',
-                                fontSize: '11px',
-                                fontWeight: 600
-                              }}
-                            >
-                              Adjust
-                            </button>
-                          </td>
+
+                <div className="lv-rep-stats">
+                  <div className="lv-rep-stat">
+                    <span className="lv-rep-stat-label">Staff</span>
+                    <span className="lv-rep-stat-value">{balanceStats.staff}</span>
+                    <span className="lv-rep-stat-sub">in this report</span>
+                  </div>
+                  <div className="lv-rep-stat">
+                    <span className="lv-rep-stat-label">Annual leave accumulated</span>
+                    <span className="lv-rep-stat-value">{fmtDays(balanceStats.earned)}</span>
+                    <span className="lv-rep-stat-sub">days earned in total</span>
+                  </div>
+                  <div className="lv-rep-stat">
+                    <span className="lv-rep-stat-label">Leave availed</span>
+                    <span className="lv-rep-stat-value">{fmtDays(balanceStats.taken)}</span>
+                    <span className="lv-rep-stat-sub">
+                      {fmtDays(balanceStats.annualTaken)} annual · {fmtDays(balanceStats.casualTaken)} casual · {fmtDays(balanceStats.medicalTaken)} medical
+                    </span>
+                  </div>
+                  <div className={`lv-rep-stat${balanceStats.overdrawn ? ' warn' : ''}`}>
+                    <span className="lv-rep-stat-label">Overdrawn</span>
+                    <span className="lv-rep-stat-value">{balanceStats.overdrawn}</span>
+                    <span className="lv-rep-stat-sub">staff with a negative balance</span>
+                  </div>
+                </div>
+
+                {balancesLoading ? (
+                  <div className="lv-empty"><div className="lv-spinner" />Loading staff leave report…</div>
+                ) : filteredBalances.length === 0 ? (
+                  <div className="lv-empty">
+                    <div className="lv-empty-icon"><Icon path={icons.inbox} size={26} /></div>
+                    <div style={{ fontWeight: 600, color: '#374151' }}>
+                      {allBalances.length ? 'No staff match your search' : 'No staff records yet'}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="lv-table-wrap">
+                    <table className="lv-table lv-rep-table">
+                      <thead>
+                        <tr className="lv-rep-groups">
+                          <th colSpan={4} />
+                          <th colSpan={3} className="grp annual">Annual Leave</th>
+                          <th colSpan={3} className="grp casual">Casual Leave</th>
+                          <th className="grp medical">Medical</th>
+                          <th />
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                        <tr>
+                          <th>Employee ID</th>
+                          <th>Name</th>
+                          <th>Contact</th>
+                          <th>Designation</th>
+                          <th className="num annual">Accumulated</th>
+                          <th className="num annual">Availed</th>
+                          <th className="num annual">Balance</th>
+                          <th className="num casual">Provided</th>
+                          <th className="num casual">Availed</th>
+                          <th className="num casual">Balance</th>
+                          <th className="num medical">Availed</th>
+                          <th className="center">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredBalances.map((emp) => (
+                          <tr key={emp.id}>
+                            <td className="lv-rep-mono">{emp.employee_id || <span className="lv-rep-missing">not set</span>}</td>
+                            <td>
+                              <div className="lv-rep-name">{emp.name}</div>
+                              <div className="lv-rep-sub">@{emp.username}{emp.gender ? ` · ${emp.gender}` : ''}</div>
+                            </td>
+                            <td>
+                              <div className="lv-rep-mono">{emp.contact || '—'}</div>
+                              <div className="lv-rep-sub">{emp.email || '—'}</div>
+                            </td>
+                            <td>
+                              <div>{emp.designation}</div>
+                              <div className="lv-rep-sub">{emp.department}</div>
+                            </td>
+                            <td className="num">
+                              {fmtDays(emp.annual_earned)}
+                              <div className="lv-rep-sub" title={`Joined ${emp.joined_on}: ${emp.months_worked} months × 2.5 days`}>
+                                {emp.months_worked} mo{emp.annual_adjustment ? ` · adj ${emp.annual_adjustment > 0 ? '+' : ''}${fmtDays(emp.annual_adjustment)}` : ''}
+                              </div>
+                            </td>
+                            <td className="num">{fmtDays(emp.annual_taken)}</td>
+                            <td className="num"><span className={`lv-rep-bal ${balanceTone(emp.annual_balance)}`}>{fmtDays(emp.annual_balance)}</span></td>
+                            <td className="num">{fmtDays(emp.casual_limit)}</td>
+                            <td className="num">{fmtDays(emp.casual_taken)}</td>
+                            <td className="num"><span className={`lv-rep-bal ${balanceTone(emp.casual_balance)}`}>{fmtDays(emp.casual_balance)}</span></td>
+                            <td className="num">{fmtDays(emp.medical_taken)}</td>
+                            <td className="center">
+                              <ThemeButton variant="soft" size="xs" type="button" className="lv-rep-adjust" onClick={() => handleOpenAdjust(emp)} text="Adjust" />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
 
           </>
         )}
+
+        {/* Leave request form */}
+        <LeaveRequestForm
+          open={showApplyForm}
+          onClose={() => setShowApplyForm(false)}
+          onSubmitted={handleLeaveSubmitted}
+          balance={balance}
+          gender={userGender}
+        />
 
         {/* Toast */}
         {toast && (
@@ -1188,7 +1294,7 @@ const LeaveApplication = () => {
               
               <div className="lv-field" style={{ marginBottom: '15px' }}>
                 <label className="lv-label">Adjustment Type</label>
-                <select 
+                <ThemedSelect aria-label="Leave type" 
                   value={adjustData.leaveType} 
                   onChange={(e) => setAdjustData({...adjustData, leaveType: e.target.value})}
                   className="lv-select"
@@ -1196,7 +1302,7 @@ const LeaveApplication = () => {
                   <option value="ANNUAL_TAKEN">Annual Leave (Taken)</option>
                   <option value="ANNUAL_EARNED">Annual Leave (Earned Balance)</option>
                   <option value="CASUAL">Casual Leave (Taken)</option>
-                </select>
+                </ThemedSelect>
               </div>
 
               <div className="lv-field" style={{ marginBottom: '15px' }}>
@@ -1216,8 +1322,8 @@ const LeaveApplication = () => {
               </div>
 
               <div className="lv-modal-actions">
-                <button onClick={closeAdjustModal} className="lv-btn-cancel">Cancel</button>
-                <button onClick={submitAdjustment} className="lv-btn-save">Save Adjustment</button>
+                <ThemeButton variant="ghost" size="md" onClick={closeAdjustModal} className="lv-btn-cancel" text="Cancel" />
+                <ThemeButton variant="primary" size="md" onClick={submitAdjustment} className="lv-btn-save" text="Save Adjustment" />
               </div>
             </div>
           </div>

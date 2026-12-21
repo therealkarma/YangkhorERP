@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
+import { API_ORIGIN } from '../config';
+import ThemeButton from './ThemeButton';
 
-const API_BASE_URL = 'http://127.0.0.1:8000';
+const API_BASE_URL = API_ORIGIN;
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -280,10 +282,7 @@ const MyAttendance = () => {
           Please Login
         </h2>
         <p style={{ fontSize: 13 }}>You need to login before accessing your attendance.</p>
-        <button className="ma-btn ma-btn-gold" onClick={() => navigate('/login')}>
-          <Icon path={icons.check} size={15} />
-          Go to Login
-        </button>
+        <ThemeButton variant="primary" size="md" icon={<Icon path={icons.check} size={15} />} className="ma-btn ma-btn-gold" onClick={() => navigate('/login')} text="Go to Login" />
       </div>
     );
   }
@@ -338,15 +337,8 @@ const MyAttendance = () => {
         }
         .ma-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
         .ma-subtitle strong { color: var(--navy); font-weight: 700; }
-        .ma-rule {
-          width: 54px; height: 3px; background: var(--gold);
-          margin-top: 16px; position: relative;
-        }
-        .ma-rule::after {
-          content: ""; position: absolute; right: -6px; top: -3px;
-          width: 8px; height: 8px; border: 1px solid var(--gold);
-          transform: rotate(45deg);
-        }
+        .ma-rule { width: 72px; height: 2px; margin-top: 16px; position: relative; border-radius: 2px; background: linear-gradient(90deg, #38b6e8, rgba(42, 154, 203, 0)); }
+        .ma-rule::after { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; background: #38b6e8; transform: rotate(45deg); box-shadow: 0 0 8px rgba(56, 182, 232, .7); }
 
         .ma-clock {
           text-align: right; flex-shrink: 0;
@@ -754,7 +746,7 @@ const MyAttendance = () => {
         {/* ============ HEADER ============ */}
         <div className="ma-header">
           <div>
-            <div className="ma-eyebrow">YANGKHOR HUMAN RESOURCE OFFICE</div>
+            <div className="ma-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
             <h1 className="ma-title">My Attendance</h1>
             <p className="ma-subtitle">
               Welcome back, <strong>{username}</strong>. Track your daily check-in and history.
@@ -769,14 +761,10 @@ const MyAttendance = () => {
             <div className="ma-clock-time">
               {currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
             </div>
-            <button
+            <ThemeButton variant="ghost" size="sm" icon={<Icon path={icons.refresh} size={14} />}
               className="ma-btn ma-btn-soft"
               style={{ marginTop: 10, height: 36, padding: '0 14px', fontSize: 12.5 }}
-              onClick={handleRefresh}
-            >
-              <Icon path={icons.refresh} size={14} />
-              Refresh
-            </button>
+              onClick={handleRefresh} text="Refresh" />
           </div>
         </div>
 
@@ -925,14 +913,12 @@ const MyAttendance = () => {
                   onChange={(e) => setCheckDate(e.target.value)}
                 />
               </div>
-              <button
+              <ThemeButton variant="primary" size="md" icon={<Icon path={icons.search} size={15} />}
                 className="ma-btn ma-btn-gold"
                 onClick={fetchIndividualStatus}
-                disabled={loadingIndividual}
-              >
-                <Icon path={icons.search} size={15} />
+                disabled={loadingIndividual}>
                 {loadingIndividual ? 'Checking…' : 'Check Status'}
-              </button>
+              </ThemeButton>
             </div>
 
             {individualStatus && (
@@ -1029,14 +1015,10 @@ const MyAttendance = () => {
               </span>
               Attendance History
             </h2>
-            <button
+            <ThemeButton variant="ghost" size="sm" icon={<Icon path={icons.refresh} size={14} />}
               className="ma-btn ma-btn-soft"
               style={{ height: 36, padding: '0 14px', fontSize: 12.5, background: 'rgba(255,255,255,.1)', color: '#fff', borderColor: 'rgba(255,255,255,.25)' }}
-              onClick={fetchAttendanceHistory}
-            >
-              <Icon path={icons.refresh} size={14} />
-              Refresh
-            </button>
+              onClick={fetchAttendanceHistory} text="Refresh" />
           </div>
 
           <div className="ma-card-body" style={{ padding: 0 }}>

@@ -1,6 +1,7 @@
 // src/components/DepartmentDropdown.jsx
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
 
 const DepartmentDropdown = ({ onSelect }) => {
   const [departments, setDepartments] = useState([]);
@@ -10,7 +11,7 @@ const DepartmentDropdown = ({ onSelect }) => {
     const fetchDepts = async () => {
       try {
         const token = localStorage.getItem('access_token');
-        const res = await axios.get('http://127.0.0.1:8000/api/employees/departments/', {
+        const res = await axios.get(`${API_ORIGIN}/api/employees/departments/`, {
           headers: { Authorization: `Bearer ${token}` }
         });
         setDepartments(res.data);

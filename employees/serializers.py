@@ -80,10 +80,38 @@ class MeetingMinuteSerializer(serializers.ModelSerializer):
     def get_attendee_names(self, obj):
         return [user.username for user in obj.attendees.all()]
 
+def person_summary(user):
+    """Name, designation and signature of a user, for leave forms."""
+    if not user:
+        return None
+    profile = getattr(user, 'profile', None)
+    sig = getattr(profile, 'e_signature', None)
+    return {
+        'id': user.id,
+        'username': user.username,
+        'name': f"{user.first_name} {user.last_name}".strip() or user.username,
+        'designation': profile.get_role_display() if profile else '',
+        'e_signature': sig.url if sig else None,
+        # avatar: photo, or the default picture for the person's gender
+        'gender': profile.gender if profile else '',
+        'profile_picture': profile.profile_picture.url if profile and profile.profile_picture else None,
+    }
+
+
 class LeaveApplicationSerializer(serializers.ModelSerializer):
     employee_name = serializers.StringRelatedField(source='employee.username', read_only=True)
     employee_email = serializers.EmailField(source='employee.email', read_only=True)
+    leave_type_label = serializers.CharField(source='get_leave_type_display', read_only=True)
+    applicant = serializers.SerializerMethodField()
+    handover_to_detail = serializers.SerializerMethodField()
+
     class Meta:
         model = LeaveApplication
         fields = '__all__'
         read_only_fields = ['employee', 'created_at', 'updated_at', 'employee_name', 'employee_email']
+
+    def get_applicant(self, obj):
+        return person_summary(obj.employee)
+
+    def get_handover_to_detail(self, obj):
+        return person_summary(obj.handover_to)

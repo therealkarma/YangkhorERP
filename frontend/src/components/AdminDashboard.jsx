@@ -61,7 +61,7 @@ const AdminDashboard = () => {
       <header style={styles.header}>
         <div>
           <h1 style={styles.title}>Executive HR Dashboard</h1>
-          <p style={styles.subtitle}>Yangkhor Human Resource Office • Data refreshed: 20 May 2025</p>
+          <p style={styles.subtitle}>Yang Khor Human Resource Office • Data refreshed: 20 May 2025</p>
         </div>
         <button style={styles.refreshBtn}>↻ Refresh Data</button>
       </header>

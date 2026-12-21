@@ -1,7 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
+import { API_ORIGIN } from '../config';
+import ThemedSelect from './ThemedSelect';
+import ThemeButton from './ThemeButton';
+import UserAvatar from './UserAvatar';
 
-const API_BASE_URL = 'http://127.0.0.1:8000';
+const API_BASE_URL = API_ORIGIN;
 
 /* ------------------------------------------------------------------ */
 /*  ICONS                                                              */
@@ -24,6 +28,8 @@ const icons = {
   ip: <><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8" /><path d="M12 17v4" /></>,
   note: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /><path d="M16 13H8" /><path d="M16 17H8" /><path d="M10 9H8" /></>,
   search: <><circle cx="11" cy="11" r="8" /><path d="M21 21l-4.35-4.35" /></>,
+  qr: <><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /><path d="M14 14h3v3h-3z" /><path d="M21 14v3" /><path d="M21 21h-3" /><path d="M14 21h3" /></>,
+  chevron: <><path d="M6 9l6 6 6-6" /></>,
 };
 
 /* ------------------------------------------------------------------ */
@@ -63,20 +69,79 @@ const getStatusMeta = (status) => {
   }
 };
 
+// Today's date as YYYY-MM-DD in local time (toISOString() would give the UTC date).
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+// How often today's list is refreshed in the background, so QR check-ins appear on their own.
+const LIVE_REFRESH_MS = 15000;
+
+// A record counts as checked in once it has a check-in time (set by the QR scan).
+const GREEN = { bg: '#DCFCE7', text: '#166534', dot: '#22C55E', border: '#BBF7D0' };
+
 /* ------------------------------------------------------------------ */
 /*  MAIN COMPONENT                                                     */
 /* ------------------------------------------------------------------ */
 const Attendance = () => {
   const [records, setRecords] = useState([]);
-  const [selectedDate, setSelectedDate] = useState(
-    new Date().toISOString().split('T')[0]
-  );
+  const [selectedDate, setSelectedDate] = useState(localToday);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [toast, setToast] = useState(null);
   const [updatingId, setUpdatingId] = useState(null);
   const role = localStorage.getItem('user_role') || 'User';
+
+  // Today's personal check-in QR codes (each employee scans theirs with a phone)
+  const [showQR, setShowQR] = useState(true); // open straight away, no click needed
+  const [qrList, setQrList] = useState([]);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState('');
+  const [qrSearch, setQrSearch] = useState('');
+  const [qrFocus, setQrFocus] = useState(null);
+
+  const fetchQRCodes = async () => {
+    setQrLoading(true);
+    setQrError('');
+    try {
+      const res = await axios.get(`${API_BASE_URL}/api/attendance/user-qrs/`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}` },
+      });
+      setQrList(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error(err);
+      setQrError(err.response?.data?.error || 'Could not load QR codes.');
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showQR && qrList.length === 0 && !qrLoading) fetchQRCodes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showQR]);
+
+  useEffect(() => {
+    if (!qrFocus) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setQrFocus(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [qrFocus]);
+
+  const filteredQRs = useMemo(() => {
+    const term = qrSearch.trim().toLowerCase();
+    if (!term) return qrList;
+    return qrList.filter((q) =>
+      [q.name, q.username, q.email, q.user_id].some((v) => String(v || '').toLowerCase().includes(term))
+    );
+  }, [qrList, qrSearch]);
+
+  const qrHost = (() => {
+    try { return new URL(qrList[0]?.checkin_url).host; } catch { return ''; }
+  })();
+  const qrIsLocalOnly = /^(localhost|127\.0\.0\.1)(:|$)/.test(qrHost);
 
   useEffect(() => {
     fetchRecords();
@@ -87,22 +152,58 @@ const Attendance = () => {
     setTimeout(() => setToast(null), 3200);
   };
 
-  const fetchRecords = async () => {
-    setLoading(true);
+  // Rows that checked in since the last refresh, highlighted for a few seconds.
+  const [justCheckedIn, setJustCheckedIn] = useState(() => new Set());
+  const lastRecords = useRef({ date: null, byUser: new Map() });
+
+  // silent: background refresh, so no spinner and no error toast
+  const fetchRecords = async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true);
     const token = localStorage.getItem('access_token');
     try {
       const res = await axios.get(
         `${API_BASE_URL}/api/attendance/today/?date=${selectedDate}`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
-      setRecords(Array.isArray(res.data) ? res.data : []);
+      const list = Array.isArray(res.data) ? res.data : [];
+
+      // Who checked in since we last looked (same date only)?
+      const prev = lastRecords.current;
+      if (prev.date === selectedDate) {
+        const fresh = list.filter((r) => r.check_in_time && !prev.byUser.get(r.user_id));
+        if (fresh.length) {
+          setJustCheckedIn(new Set(fresh.map((r) => r.user_id)));
+          setTimeout(() => setJustCheckedIn(new Set()), 6000);
+          showToast(fresh.length === 1
+            ? `${fresh[0].name.trim() || fresh[0].username} checked in at ${formatTime(fresh[0].check_in_time)}`
+            : `${fresh.length} employees just checked in`, 'success');
+        }
+      }
+      lastRecords.current = { date: selectedDate, byUser: new Map(list.map((r) => [r.user_id, r.check_in_time])) };
+      setRecords(list);
     } catch (err) {
       console.error(err);
-      showToast('Failed to load attendance data', 'error');
+      if (!silent) showToast('Failed to load attendance data', 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
+
+  // Keep today's list live while the page is open, so a QR scan turns the row green on its own.
+  useEffect(() => {
+    if (selectedDate !== localToday()) return undefined;
+    const tick = () => { if (document.visibilityState === 'visible') fetchRecords({ silent: true }); };
+    const id = setInterval(tick, LIVE_REFRESH_MS);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', tick); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDate]);
+
+  // Check-in times for today, used to mark QR codes that have already been scanned.
+  const checkedInToday = useMemo(() => {
+    if (selectedDate !== localToday()) return new Map();
+    return new Map(records.filter((r) => r.check_in_time).map((r) => [r.user_id, r.check_in_time]));
+  }, [records, selectedDate]);
 
   const handleStatusChange = async (id, newStatus) => {
     const token = localStorage.getItem('access_token');
@@ -184,15 +285,8 @@ const Attendance = () => {
           font-size: 30px; line-height: 1.15; font-weight: 700;
         }
         .at-subtitle { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-        .at-rule {
-          width: 54px; height: 3px; background: var(--gold);
-          margin-top: 16px; position: relative;
-        }
-        .at-rule::after {
-          content: ""; position: absolute; right: -6px; top: -3px;
-          width: 8px; height: 8px; border: 1px solid var(--gold);
-          transform: rotate(45deg);
-        }
+        .at-rule { width: 72px; height: 2px; margin-top: 16px; position: relative; border-radius: 2px; background: linear-gradient(90deg, #38b6e8, rgba(42, 154, 203, 0)); }
+        .at-rule::after { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; background: #38b6e8; transform: rotate(45deg); box-shadow: 0 0 8px rgba(56, 182, 232, .7); }
 
         .at-header-actions {
           display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -438,6 +532,83 @@ const Attendance = () => {
           animation: at-spin .8s linear infinite;
         }
 
+        /* ---------------- CHECK-IN QR ---------------- */
+        .at-qr-card { margin-bottom: 20px; --yk-indigo: #2d358b; --yk-sky: #2a9acb; }
+        .at-qr-toggle {
+          width: 100%; display: flex; align-items: center; gap: 14px; padding: 16px 22px;
+          border: 0; background: #fff; cursor: pointer; text-align: left; font-family: inherit;
+        }
+        .at-qr-toggle:hover { background: #F8FAFE; }
+        .at-qr-toggle:focus-visible { outline: 2px solid var(--yk-sky); outline-offset: -2px; }
+        .at-qr-toggle-icon {
+          width: 42px; height: 42px; min-width: 42px; border-radius: 11px;
+          display: flex; align-items: center; justify-content: center; color: #fff;
+          background: linear-gradient(135deg, var(--yk-indigo), var(--yk-sky));
+          box-shadow: 0 6px 14px rgba(45, 53, 139, .25);
+        }
+        .at-qr-toggle-text { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+        .at-qr-toggle-text strong { color: var(--navy); font-size: 14.5px; }
+        .at-qr-toggle-text span { color: var(--muted); font-size: 12px; }
+        .at-qr-chevron { color: var(--yk-indigo); display: inline-flex; transition: transform .2s ease; }
+        .at-qr-chevron.open { transform: rotate(180deg); }
+        .at-qr-panel { border-top: 1px solid var(--line); padding: 18px 22px 22px; }
+        .at-qr-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+        .at-qr-host {
+          padding: 6px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+          background: rgba(42, 154, 203, .1); color: var(--yk-indigo);
+          font-family: "SF Mono", Menlo, Consolas, monospace;
+        }
+        .at-qr-host.warn { background: #FEF3C7; color: #92400E; }
+        .at-qr-reload {
+          margin-left: auto; display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 14px;
+          border: 1px solid rgba(45, 53, 139, .3); border-radius: 9px; background: #fff; color: var(--yk-indigo);
+          font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit;
+        }
+        .at-qr-reload:hover:not(:disabled) { background: rgba(42, 154, 203, .08); }
+        .at-qr-reload:disabled { opacity: .6; cursor: wait; }
+        .at-qr-warn {
+          padding: 12px 14px; margin-bottom: 14px; border-radius: 10px; font-size: 12.5px; line-height: 1.5;
+          background: #FFFBEB; border: 1px solid #FDE68A; color: #92400E;
+        }
+        .at-qr-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+        .at-qr-grid .at-qr-item { flex: 0 0 172px; }
+        .at-qr-bar { justify-content: center; }
+        .at-qr-item.done { border-color: #86EFAC; background: linear-gradient(180deg, #F0FDF4, #fff); }
+        .at-qr-done { display: inline-flex; align-items: center; gap: 4px; color: #15803d; font-size: 11px; font-weight: 700; }
+        .at-row-in td { background: #F6FEF9; }
+        .at-row-in td:first-child { box-shadow: inset 3px 0 0 #22C55E; }
+        .at-row-new td { animation: at-row-flash 2s ease 3; }
+        @keyframes at-row-flash { 50% { background: #BBF7D0; } }
+        .at-time.in { color: #15803d; }
+        @media (max-width: 420px) { .at-qr-grid .at-qr-item { flex-basis: calc(50% - 7px); } .at-qr-item img { width: 112px; height: 112px; } }
+        @media (prefers-reduced-motion: reduce) { .at-row-new td { animation: none; } }
+        .at-qr-item {
+          display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 12px 12px;
+          border: 1px solid var(--line); border-radius: 12px; background: #fff; cursor: zoom-in;
+          font-family: inherit; transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
+        }
+        .at-qr-item:hover { border-color: rgba(42, 154, 203, .55); box-shadow: 0 10px 22px rgba(45, 53, 139, .1); transform: translateY(-2px); }
+        .at-qr-item:focus-visible { outline: 2px solid var(--yk-sky); outline-offset: 2px; }
+        .at-qr-item img { width: 132px; height: 132px; image-rendering: pixelated; }
+        .at-qr-name { color: var(--navy); font-size: 12.5px; font-weight: 600; text-align: center; }
+        .at-qr-user { color: #9CA3AF; font-size: 11px; }
+        .at-qr-overlay {
+          position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+          background: rgba(15, 23, 60, .55); backdrop-filter: blur(3px); padding: 20px;
+        }
+        .at-qr-modal {
+          width: 100%; max-width: 380px; padding: 26px; border-radius: 16px; background: #fff; text-align: center;
+          box-shadow: 0 24px 60px rgba(0, 0, 0, .25); border-top: 4px solid var(--yk-sky);
+        }
+        .at-qr-modal-name { color: var(--yk-indigo); font-size: 18px; font-weight: 700; }
+        .at-qr-modal-sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+        .at-qr-modal img { width: 280px; height: 280px; max-width: 100%; margin: 16px auto 8px; display: block; image-rendering: pixelated; }
+        .at-qr-modal-url { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 10.5px; color: #9CA3AF; word-break: break-all; }
+        .at-qr-close {
+          margin-top: 16px; height: 40px; padding: 0 22px; border: 0; border-radius: 10px; cursor: pointer;
+          background: linear-gradient(100deg, var(--yk-indigo), var(--yk-sky)); color: #fff; font-weight: 600; font-family: inherit;
+        }
+
         /* ---------------- TOAST ---------------- */
         .at-toast {
           position: fixed; bottom: 26px; right: 26px; z-index: 9999;
@@ -472,7 +643,8 @@ const Attendance = () => {
 
         @media (prefers-reduced-motion: reduce) {
           .at-stat, .at-toast, .at-spinner, .at-refresh .at-spin { animation: none !important; }
-          .at-stat:hover, .at-refresh:hover:not(:disabled) { transform: none; }
+          .at-stat:hover, .at-refresh:hover:not(:disabled), .at-qr-item:hover { transform: none; }
+          .at-qr-chevron, .at-qr-item { transition: none; }
         }
       `}</style>
 
@@ -480,7 +652,7 @@ const Attendance = () => {
         {/* ============ HEADER ============ */}
         <div className="at-header">
           <div>
-            <div className="at-eyebrow">YANGKHOR HUMAN RESOURCE OFFICE</div>
+            <div className="at-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
             <h1 className="at-title">Attendance</h1>
             <p className="at-subtitle">
               Monitor daily employee check-ins and manage attendance records.
@@ -499,25 +671,15 @@ const Attendance = () => {
                 onChange={(e) => setSelectedDate(e.target.value)}
               />
             </div>
-            <button
+            <ThemeButton
+              variant="primary"
               className="at-refresh"
-              onClick={fetchRecords}
-              disabled={loading}
-            >
-              {loading ? (
-                <>
-                  <span className="at-spin">
-                    <Icon path={icons.refresh} size={15} />
-                  </span>
-                  Loading…
-                </>
-              ) : (
-                <>
-                  <Icon path={icons.refresh} size={15} />
-                  Refresh Data
-                </>
-              )}
-            </button>
+              icon={<Icon path={icons.refresh} size={15} />}
+              text="Refresh Data"
+              loading={loading}
+              loadingText="Loading…"
+              onClick={() => fetchRecords()}
+            />
           </div>
         </div>
 
@@ -543,6 +705,95 @@ const Attendance = () => {
             </div>
           ))}
         </div>
+
+        {/* ============ CHECK-IN QR CODES ============ */}
+        <div className="at-card at-qr-card">
+          <button
+            type="button"
+            className="at-qr-toggle"
+            onClick={() => setShowQR((v) => !v)}
+            aria-expanded={showQR}
+            aria-controls="at-qr-panel"
+          >
+            <span className="at-qr-toggle-icon"><Icon path={icons.qr} size={20} /></span>
+            <span className="at-qr-toggle-text">
+              <strong>Today's Check-In QR Codes</strong>
+              <span>Each employee scans their own code with a phone to check in (once per day).</span>
+            </span>
+            <span className={`at-qr-chevron${showQR ? ' open' : ''}`}><Icon path={icons.chevron} size={18} /></span>
+          </button>
+
+          {showQR && (
+            <div id="at-qr-panel" className="at-qr-panel">
+              <div className="at-qr-bar">
+                <div className="at-search-wrap">
+                  <span className="at-search-icon"><Icon path={icons.search} size={16} /></span>
+                  <input
+                    className="at-search"
+                    placeholder="Find an employee…"
+                    value={qrSearch}
+                    onChange={(e) => setQrSearch(e.target.value)}
+                    aria-label="Find an employee's QR code"
+                  />
+                </div>
+                {qrHost && (
+                  <span className={`at-qr-host${qrIsLocalOnly ? ' warn' : ''}`} title="Address the QR codes open on the phone">
+                    Opens {qrHost}
+                  </span>
+                )}
+                <ThemeButton variant="soft" size="sm" icon={<Icon path={icons.refresh} size={14} />} type="button" className="at-qr-reload" onClick={fetchQRCodes} disabled={qrLoading} text="Regenerate" />
+              </div>
+
+              {qrIsLocalOnly && (
+                <div className="at-qr-warn">
+                  These codes point to <strong>{qrHost}</strong>, which a phone cannot open. Connect this PC to the office
+                  network (Wi-Fi/LAN) and click Regenerate, or set FRONTEND_BASE_URL on the server.
+                </div>
+              )}
+
+              {qrLoading ? (
+                <div className="at-loading"><div className="at-spinner" />Generating QR codes…</div>
+              ) : qrError ? (
+                <div className="at-qr-warn">{qrError}</div>
+              ) : filteredQRs.length === 0 ? (
+                <div className="at-empty" style={{ padding: '36px 20px' }}>
+                  {qrList.length ? 'No employee matches your search.' : 'No employees to generate codes for yet.'}
+                </div>
+              ) : (
+                <div className="at-qr-grid">
+                  {filteredQRs.map((q) => {
+                    const doneAt = checkedInToday.get(q.user_id);
+                    return (
+                      <button type="button" key={q.user_id} className={`at-qr-item${doneAt ? ' done' : ''}`} onClick={() => setQrFocus(q)}
+                        title={doneAt ? `${q.name} checked in at ${formatTime(doneAt)}` : `Show ${q.name}'s QR code larger`}>
+                        <img src={q.qr_code} alt={`Check-in QR code for ${q.name}`} />
+                        <span className="at-qr-name">{q.name}</span>
+                        {doneAt ? (
+                          <span className="at-qr-done"><Icon path={icons.check} size={12} /> Checked in {formatTime(doneAt)}</span>
+                        ) : (
+                          <span className="at-qr-user">@{q.username}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {qrFocus && (
+          <div className="at-qr-overlay" onClick={() => setQrFocus(null)} role="dialog" aria-modal="true"
+            aria-label={`Check-in QR code for ${qrFocus.name}`}>
+            <div className="at-qr-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="at-qr-modal-name">{qrFocus.name}</div>
+              <div className="at-qr-modal-sub">Scan with your phone camera to check in · {qrFocus.date}</div>
+              <img src={qrFocus.qr_code} alt={`Check-in QR code for ${qrFocus.name}`} />
+              <div className="at-qr-modal-url">{qrFocus.checkin_url}</div>
+              <ThemeButton variant="primary" size="md" type="button" className="at-qr-close" onClick={() => setQrFocus(null)} autoFocus text="Close" />
+            </div>
+          </div>
+        )}
 
         {/* ============ TABLE CARD ============ */}
         <div className="at-card">
@@ -572,7 +823,7 @@ const Attendance = () => {
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
-              <select
+              <ThemedSelect size="sm" aria-label="Filter by status"
                 className="at-select-filter"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
@@ -582,7 +833,7 @@ const Attendance = () => {
                     {s === 'ALL' ? 'All Status' : formatStatus(s)}
                   </option>
                 ))}
-              </select>
+              </ThemedSelect>
             </div>
           </div>
 
@@ -618,12 +869,15 @@ const Attendance = () => {
                 </thead>
                 <tbody>
                   {filteredRecords.map((r) => {
-                    const meta = getStatusMeta(r.status);
+                    // Checked in by QR (has a check-in time) → green; a late arrival keeps an amber dot.
+                    const checkedIn = !!r.check_in_time && ['PRESENT', 'LATE', 'CHECKED_IN'].includes(r.status);
+                    const meta = checkedIn ? { ...GREEN, dot: r.status === 'LATE' ? '#F59E0B' : GREEN.dot } : getStatusMeta(r.status);
+                    const rowClass = [checkedIn && 'at-row-in', justCheckedIn.has(r.user_id) && 'at-row-new'].filter(Boolean).join(' ');
                     return (
-                      <tr key={r.user_id}>
+                      <tr key={r.user_id} className={rowClass || undefined}>
                         <td>
                           <div className="at-employee">
-                            <div className="at-avatar">{getInitials(r.name)}</div>
+                            <div className="at-avatar"><UserAvatar src={r.profile_picture} gender={r.gender} alt="" style={{ width: '100%', height: '100%' }} /></div>
                             <div>
                               <div className="at-name">{r.name}</div>
                               <div className="at-id">ID: {r.user_id}</div>
@@ -633,7 +887,7 @@ const Attendance = () => {
 
                         <td className="center">
                           {r.check_in_time ? (
-                            <span className="at-time">
+                            <span className={`at-time${checkedIn ? ' in' : ''}`}>
                               <Icon path={icons.clock} size={12} />
                               {formatTime(r.check_in_time)}
                             </span>
@@ -682,7 +936,7 @@ const Attendance = () => {
 
                         {role === 'ADMIN' && (
                           <td className="center">
-                            <select
+                            <ThemedSelect size="sm" aria-label="Attendance status"
                               className="at-select"
                               value={r.status}
                               onChange={(e) =>
@@ -696,7 +950,7 @@ const Attendance = () => {
                               <option value="HALF_DAY">Half Day</option>
                               <option value="ON_TOUR">On Tour</option>
                               <option value="WORKSHOP">Workshop</option>
-                            </select>
+                            </ThemedSelect>
                           </td>
                         )}
                       </tr>
