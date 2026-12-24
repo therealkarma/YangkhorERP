@@ -5,10 +5,10 @@
 import axios from 'axios';
 import { API_ORIGIN } from './config';
 import { appAlert } from './components/AppDialog';
+import { EXPIRED_FLAG, IDLE_MINUTES } from './sessionGuard';
 
 const REFRESH_URL = `${API_ORIGIN}/api/token/refresh/`;
 const NO_RETRY = ['/api/login/', '/api/token/refresh/', '/api/auth/'];
-const EXPIRED_FLAG = 'hro_session_expired';
 
 let refreshing = null; // one refresh at a time, shared by every request that failed together
 
@@ -74,12 +74,16 @@ axios.interceptors.response.use(
 
 // After a forced sign-out, explain why on the login page.
 export const showSessionExpiredNotice = () => {
-  if (!sessionStorage.getItem(EXPIRED_FLAG)) return;
+  const reason = sessionStorage.getItem(EXPIRED_FLAG);
+  if (!reason) return;
   sessionStorage.removeItem(EXPIRED_FLAG);
   setTimeout(() => appAlert({
     tone: 'info',
     title: 'Your session has expired',
-    message: 'For your security you were signed out after a long time away. Please sign in again.',
+    // 'idle' is set by sessionGuard.js when nobody used the page for IDLE_MINUTES
+    message: reason === 'idle'
+      ? `For your security you were signed out after ${IDLE_MINUTES} minutes without activity. Please sign in again.`
+      : 'For your security you were signed out after a long time away. Please sign in again.',
     confirmText: 'OK',
   }), 500);
 };

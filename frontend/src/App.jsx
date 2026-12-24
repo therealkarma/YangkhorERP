@@ -27,6 +27,7 @@ import OfficeOrder from './components/OfficeOrder';
 import NotificationBell from './components/NotificationBell';
 import Dispatch from './components/Dispatch';
 import HumanResource from './components/HumanResource';
+import SessionGuard from './components/SessionGuard';
 import { defaultAvatar } from './components/UserAvatar';
 import { DialogHost, appAlert } from './components/AppDialog';
 import { API_ORIGIN } from './config';
@@ -1297,6 +1298,8 @@ function App() {
         <Route path="/dashboard" element={<AdminDashboard />} />
       </Routes>
       <DialogHost />
+      {/* idle timeout warning and automatic sign-out (signed-in pages only) */}
+      <SessionGuard />
     </Router>
   );
 }

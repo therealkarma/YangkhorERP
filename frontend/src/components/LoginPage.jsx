@@ -7,6 +7,7 @@ import coinFace from "../assets/coin-face.webp";
 import thimphuHolo from "../assets/thimphu-holo.webp";
 import "@fontsource/orbitron/latin-700.css";
 import { API_ORIGIN } from '../config';
+import { startSession } from '../sessionGuard';
 import companyLogo from '../assets/yangkhor-logo.jpeg';
 
 /*
@@ -1014,6 +1015,8 @@ export default function LoginPage() {
 
       if (rememberMe) localStorage.setItem("remember_me", "true");
       else localStorage.removeItem("remember_me");
+      // starts the idle timer; without "Remember me" the login ends when the browser is closed
+      startSession(rememberMe);
 
       setSuccess(true);
       setTimeout(() => {
