@@ -229,8 +229,8 @@ const QRCheckIn = () => {
   // If no token is present in URL, show error
   if (!token) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f0f2f5' }}>
-        <div style={{ backgroundColor: 'white', padding: '40px', borderRadius: '12px', textAlign: 'center', maxWidth: '400px' }}>
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f0f2f5', padding: 16, boxSizing: 'border-box' }}>
+        <div style={{ backgroundColor: 'white', padding: 'clamp(24px, 7vw, 40px)', borderRadius: '12px', textAlign: 'center', maxWidth: '400px', boxSizing: 'border-box', width: '100%' }}>
           <h2 style={{ color: '#ff4d4f' }}>Invalid Link</h2>
           <p>Please scan your personal QR code from the Admin Attendance Dashboard.</p>
           <ThemeButton icon={Home} text="Back to Home" onClick={() => navigate('/')} style={{ marginTop: 20 }} />
@@ -240,8 +240,8 @@ const QRCheckIn = () => {
   }
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f0f2f5' }}>
-      <div style={{ backgroundColor: 'white', padding: '40px', borderRadius: '12px', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', width: '100%', maxWidth: '400px' }}>
+    <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f0f2f5', padding: 16, boxSizing: 'border-box' }}>
+      <div style={{ backgroundColor: 'white', padding: 'clamp(24px, 7vw, 40px)', borderRadius: '12px', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', width: '100%', maxWidth: '400px', boxSizing: 'border-box' }}>
         <h2 style={{ textAlign: 'center', marginBottom: '10px' }}>Daily Check-In</h2>
         <p style={{ textAlign: 'center', color: '#666', fontSize: '14px', marginBottom: '20px' }}>
           Scans remaining today: <strong>{2 - scanCount}</strong>

@@ -816,6 +816,9 @@ const TaskManagement = () => {
           .tm-filters { width: 100%; }
           .tm-search { width: 100%; }
           .tm-select-filter { flex: 1; }
+          /* phones: search on its own row, the two filters share the next one */
+          .tm-search-wrap { flex: 1 1 100%; }
+          .tm-select-filter { flex: 1 1 0; min-width: 0; }
         }
 
         @media (prefers-reduced-motion: reduce) {

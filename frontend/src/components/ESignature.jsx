@@ -22,6 +22,8 @@ const css = `
   transform: rotate(-3deg); transform-origin: left bottom; letter-spacing: .3px;
   text-shadow: 0 0 .5px rgba(31, 37, 102, .5);
 }
+/* phones: shrink the typed signature so a long name still fits the box */
+@media (max-width: 560px) { .esig-script { font-size: clamp(22px, 7.2vw, 38px); } .esig.sm .esig-script { font-size: clamp(20px, 6.4vw, 30px); } }
 .esig.sm .esig-script { font-size: 30px; }
 .esig-empty { color: #b8bdd6; font-size: 12px; font-style: italic; padding-bottom: 8px; }
 .esig-line { width: 100%; height: 1px; background: linear-gradient(90deg, #2d358b, rgba(45, 53, 139, .25)); }

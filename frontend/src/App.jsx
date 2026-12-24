@@ -1119,6 +1119,8 @@ const AdminDashboard = () => {
           .hro-mobile:hover{background:var(--gold-soft)}
           .hro-content{padding:22px 16px}
           .hro-date{display:none}
+          /* phones: keep the page title on one line next to the menu button */
+          .hro-shell .hro-top-title{font-size:14px;letter-spacing:.6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
         }
 
         @media (prefers-reduced-motion: reduce){

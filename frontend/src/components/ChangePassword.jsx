@@ -44,8 +44,8 @@ const ChangePassword = () => {
   };
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f0f2f5' }}>
-      <div style={{ backgroundColor: 'white', padding: '40px', borderRadius: '12px', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', width: '100%', maxWidth: '400px' }}>
+    <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f0f2f5', padding: 16, boxSizing: 'border-box' }}>
+      <div style={{ backgroundColor: 'white', padding: 'clamp(24px, 7vw, 40px)', borderRadius: '12px', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', width: '100%', maxWidth: '400px', boxSizing: 'border-box' }}>
         <h2 style={{ textAlign: 'center', marginBottom: '20px' }}>Change Temporary Password</h2>
         <p style={{ textAlign: 'center', color: '#666', marginBottom: '20px' }}>For security, please change your temporary password.</p>
         

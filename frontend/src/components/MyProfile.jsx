@@ -1188,6 +1188,21 @@ const handleDelete = async (filePath) => {
         @media (max-width: 720px) {
           .mp-title { font-size: 24px; }
           .mp-header-actions { width: 100%; }
+          /* phones: the page already sits inside the app padding */
+          .mp-root { padding: 4px 0 40px; }
+          /* let long content shrink instead of pushing past the card edge */
+          .mp-toolbar { grid-template-columns: minmax(0, 1fr); }
+          .mp-toolbar-group .mp-field { min-width: 0; }
+          .mp-toolbar-group > :last-child { flex: 0 0 auto; }
+          .mp-sig { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+          .mp-sig-preview { min-width: 0; padding: 14px 14px 12px; }
+        }
+        @media (max-width: 560px) {
+          /* two stat cards per row: icon on top so label and value get the full width */
+          .mp-root .mp-stat { flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px; }
+          .mp-root .mp-stat-icon { width: 40px; height: 40px; flex-basis: 40px; }
+          .mp-root .mp-stat-value { word-break: break-word; }
+          .mp-root .mp-stats { gap: 10px; }
         }
       `}</style>
 

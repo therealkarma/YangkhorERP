@@ -639,6 +639,10 @@ const Attendance = () => {
           .at-filters { width: 100%; }
           .at-search { width: 100%; }
           .at-select-filter { flex: 1; }
+          /* phones: search on its own row, the status filter full width below it */
+          .at-filters { flex-wrap: wrap; }
+          .at-search-wrap { flex: 1 1 100%; }
+          .at-select-filter { flex: 1 1 100%; min-width: 0; }
         }
 
         @media (prefers-reduced-motion: reduce) {
@@ -856,7 +860,7 @@ const Attendance = () => {
             </div>
           ) : (
             <div className="at-table-wrap">
-              <table className="at-table">
+              <table className="at-table yk-stack">
                 <thead>
                   <tr>
                     <th>Employee</th>
@@ -875,7 +879,7 @@ const Attendance = () => {
                     const rowClass = [checkedIn && 'at-row-in', justCheckedIn.has(r.user_id) && 'at-row-new'].filter(Boolean).join(' ');
                     return (
                       <tr key={r.user_id} className={rowClass || undefined}>
-                        <td>
+                        <td className="yk-stack-head">
                           <div className="at-employee">
                             <div className="at-avatar"><UserAvatar src={r.profile_picture} gender={r.gender} alt="" style={{ width: '100%', height: '100%' }} /></div>
                             <div>
@@ -885,7 +889,7 @@ const Attendance = () => {
                           </div>
                         </td>
 
-                        <td className="center">
+                        <td data-label="Check In" className="center">
                           {r.check_in_time ? (
                             <span className={`at-time${checkedIn ? ' in' : ''}`}>
                               <Icon path={icons.clock} size={12} />
@@ -896,7 +900,7 @@ const Attendance = () => {
                           )}
                         </td>
 
-                        <td className="center">
+                        <td data-label="IP Address" className="center">
                           {r.ip_address ? (
                             <span className="at-ip">
                               <Icon path={icons.ip} size={12} />
@@ -907,7 +911,7 @@ const Attendance = () => {
                           )}
                         </td>
 
-                        <td className="center">
+                        <td data-label="Status" className="center">
                           <span
                             className="at-status"
                             style={{
@@ -924,7 +928,7 @@ const Attendance = () => {
                           </span>
                         </td>
 
-                        <td className="center">
+                        <td data-label="Remark" className="center">
                           {r.remark ? (
                             <span className="at-remark" title={r.remark}>
                               {r.remark}
@@ -935,7 +939,7 @@ const Attendance = () => {
                         </td>
 
                         {role === 'ADMIN' && (
-                          <td className="center">
+                          <td data-label="Action" className="center">
                             <ThemedSelect size="sm" aria-label="Attendance status"
                               className="at-select"
                               value={r.status}

@@ -1574,6 +1574,10 @@ export default function LoginPage() {
           .yh-aurora { opacity: .6; }
           .yh-streams { opacity: .5; }
           .yh-tron { display: none; }
+          /* phones/tablets: sign-in form first, the brand panel below it */
+          .yh-right { order: -1; }
+          .yh-left { min-height: auto; gap: 24px; }
+          .yh-main-copy { margin-top: 0; }
         }
         @media (max-width: 520px) {
           .yh-left { min-height: 470px; padding: 25px 20px; }
@@ -1584,6 +1588,12 @@ export default function LoginPage() {
           .yh-value-title { font-size: 8px; }
           .yh-code-wrap { max-width: 100%; }
           .yh-code-window { font-size: 10px; }
+          /* small phones: keep the brand panel short */
+          .yh-code-wrap { display: none; }
+          .yh-org { font-size: 17px; letter-spacing: 1.4px; }
+          .yh-org-type { letter-spacing: 2.6px; }
+          .yh-logo-wrap { width: 54px; height: 54px; flex-basis: 54px; }
+          .yh-right { padding: 22px 14px; }
         }
         @media (max-height: 720px) and (min-width: 901px) { .yh-code-wrap { display: none; } }
 

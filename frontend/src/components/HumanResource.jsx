@@ -427,6 +427,8 @@ const HumanResource = () => {
 const HR_CSS = `
 .hr-page{--hr-indigo:#2d358b;--hr-sky:#2a9acb;--hr-gold:#C99A32;--hr-navy:#0F2B48;--hr-line:#e3e7f1;--hr-muted:#6b7390}
 .hr-tabs{flex-wrap:wrap}
+/* phones: one swipeable row of tabs instead of a tall stacked list */
+@media (max-width:760px){.hr-tabs{flex-wrap:nowrap;display:flex;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}.hr-tabs::-webkit-scrollbar{display:none}.hr-tabs .hro-tab{flex:0 0 auto}}
 .hr-leave{display:flex;flex-direction:column;gap:18px}
 .hr-card{background:#fff;border:1px solid var(--hr-line);border-radius:14px;padding:20px 22px;box-shadow:0 4px 18px rgba(20,43,62,.05)}
 .hr-intro{display:flex;gap:16px;align-items:center;border-top:3px solid var(--hr-sky);

@@ -843,6 +843,10 @@ const DocumentUpload = () => {
           .du-stats { grid-template-columns: 1fr; }
           .du-toolbar { flex-direction: column; align-items: stretch; }
           .du-toolbar-group { width: 100%; }
+          /* stacked toolbar: the groups' inline flex-basis would otherwise turn into a tall empty height */
+          .du-toolbar-group { flex: 0 0 auto !important; flex-wrap: nowrap; }
+          .du-toolbar-group .du-field { flex: 1 1 auto; min-width: 0; }
+          .du-toolbar-group .du-input { width: 100% !important; }
           .du-search-wrap { margin-left: 0; width: 100%; }
           .du-search { width: 100%; }
           .du-dropzone { min-width: 0; }

@@ -104,6 +104,10 @@ class LeaveApplicationSerializer(serializers.ModelSerializer):
     leave_type_label = serializers.CharField(source='get_leave_type_display', read_only=True)
     applicant = serializers.SerializerMethodField()
     handover_to_detail = serializers.SerializerMethodField()
+    # approval workflow: names of the HR and CEO reviewers for the progress tracker
+    stage_label = serializers.CharField(source='get_stage_display', read_only=True)
+    hr_by_name = serializers.SerializerMethodField()
+    ceo_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = LeaveApplication
@@ -115,3 +119,12 @@ class LeaveApplicationSerializer(serializers.ModelSerializer):
 
     def get_handover_to_detail(self, obj):
         return person_summary(obj.handover_to)
+
+    # approval workflow: reviewer display names (empty until that stage is decided)
+    def get_hr_by_name(self, obj):
+        u = obj.hr_by
+        return (f"{u.first_name} {u.last_name}".strip() or u.username) if u else ''
+
+    def get_ceo_by_name(self, obj):
+        u = obj.ceo_by
+        return (f"{u.first_name} {u.last_name}".strip() or u.username) if u else ''

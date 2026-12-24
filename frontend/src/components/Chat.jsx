@@ -712,7 +712,8 @@ const CSS = `
 .tc-send:hover:not(:disabled){transform:scale(1.06)}
 .tc-send:disabled{opacity:.45;cursor:default;box-shadow:none}
 @media (max-width:820px){
-  .tc{grid-template-columns:1fr;height:calc(100vh - 130px)}
+  .tc{grid-template-columns:minmax(0,1fr);height:calc(100vh - 130px);height:calc(100dvh - 130px);min-height:420px}
+  .tc-side,.tc-main{min-width:0}
   .tc.has-chat .tc-side{display:none}
   .tc:not(.has-chat) .tc-main{display:none}
   .tc-back{display:inline-flex}

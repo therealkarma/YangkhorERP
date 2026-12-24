@@ -2,13 +2,15 @@ import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { API_ORIGIN } from '../config';
 import {
-  Briefcase, CalendarDays, Clock3, CalendarCheck2, CalendarRange, CalendarPlus, CalendarMinus, Baby, Send,
+  Briefcase, CalendarDays, Clock3, CalendarCheck2, CalendarRange, CalendarPlus, CalendarMinus, Baby, Send, Wallet,
 } from 'lucide-react';
 import LeaveRequestForm from './LeaveRequestForm';
 import { refreshNotifications } from './NotificationBell';
 import ThemedSelect from './ThemedSelect';
 import ThemeButton from './ThemeButton';
-import { appAlert } from './AppDialog';
+import { appAlert, appPrompt } from './AppDialog';
+// approval workflow: progress tracker + status pill (Awaiting HR / Awaiting CEO / Approved / Rejected by ...)
+import LeaveTrail, { leaveStatus, StatusPill } from './LeaveTrail';
 import UserAvatar from './UserAvatar';
 
 // Applying for leave is switched off for now: the button shows a "coming soon" message
@@ -74,6 +76,20 @@ const formatDate = (dateStr) => {
   }
 };
 
+// Annual leave encashment: once 30 days are saved up, 70% of the monthly salary can be claimed.
+// Every month the leave is not used adds 2.5 days.
+const ENCASH_TARGET = 30;
+const ENCASH_PER_MONTH = 2.5;
+const encashmentInfo = (accumulated) => {
+  const acc = Number(accumulated) || 0;
+  const pct = Math.max(0, Math.min(100, (acc / ENCASH_TARGET) * 100));
+  if (acc >= ENCASH_TARGET) return { ready: true, pct: 100, months: 0, by: '' };
+  const months = Math.ceil((ENCASH_TARGET - acc) / ENCASH_PER_MONTH);
+  const d = new Date();
+  d.setMonth(d.getMonth() + months);
+  return { ready: false, pct, months, by: d.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) };
+};
+
 const fmtDays = (n) => {
   const v = Number(n) || 0;
   return Number.isInteger(v) ? String(v) : v.toFixed(1);
@@ -115,7 +131,15 @@ const LeaveApplication = () => {
   const canApproveLeaves = ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD', 'SYSTEM_ANALYST'].includes(userRole);
   
   // UPDATED: All these roles can SEE the admin tables
-  const isAdminView = ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD', 'SYSTEM_ANALYST'].includes(userRole);
+  // approval workflow: 'HRO' added, HR officers review requests from this view
+  const isAdminView = ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD', 'HRO', 'SYSTEM_ANALYST'].includes(userRole);
+
+  // approval workflow: HR reviews first, then the CEO. ADMIN can stand in at either stage.
+  const REVIEWERS = { HR: ['HR_HEAD', 'HRO', 'ADMIN'], CEO: ['CEO', 'ADMIN'] };
+  const myUserIdNum = Number(localStorage.getItem('user_id'));
+  const canDecide = (app) => app.status === 'PENDING'
+    && (REVIEWERS[app.stage] || []).includes(userRole)
+    && Number(app.employee) !== myUserIdNum;
 
   const [balance, setBalance] = useState(null);
   const [applications, setApplications] = useState([]);
@@ -136,6 +160,8 @@ const LeaveApplication = () => {
 
   const [toast, setToast] = useState(null);
   const [statusFilter, setStatusFilter] = useState('ALL');
+  // approval workflow: leave whose progress tracker is open
+  const [trail, setTrail] = useState(null);
   const [updatingId, setUpdatingId] = useState(null);
 
   useEffect(() => {
@@ -172,6 +198,8 @@ const LeaveApplication = () => {
 
   // NEW FUNCTION TO FETCH ALL EMPLOYEE BALANCES
   const fetchAllBalances = async () => {
+    // approval workflow: HR officers (HRO) open this view too, but the staff balance report stays with its existing roles
+    if (!canApproveLeaves) return;
     setBalancesLoading(true);
     try {
       const token = localStorage.getItem('access_token');
@@ -306,6 +334,44 @@ const LeaveApplication = () => {
   };
 
 
+  // approval workflow: HR or CEO approves / rejects the request at its current stage, with a comment
+  const handleDecision = async (app, decision) => {
+    const who = app.stage === 'CEO' ? 'CEO' : 'HR';
+    const name = app.applicant?.name || app.employee_name || 'this employee';
+    const approve = decision === 'APPROVE';
+    const comment = await appPrompt({
+      tone: approve ? 'success' : 'danger',
+      title: `${approve ? 'Approve' : 'Reject'} ${name}'s leave`,
+      message: approve
+        ? (who === 'HR' ? 'Add a comment. The request then goes to the CEO for the final decision.'
+                        : 'Add a comment. This is the final decision and the employee will be notified.')
+        : (who === 'HR' ? 'Say why. The request stops here and goes back to the employee.'
+                        : 'Say why. This is the final decision and the employee will be notified.'),
+      multiline: true,
+      placeholder: approve ? 'e.g. Leave balance is sufficient, approved.' : 'e.g. Overlaps with the project deadline.',
+      requiredMessage: 'Please add a comment with your decision.',
+      confirmText: approve ? (who === 'HR' ? 'Approve & send to CEO' : 'Approve') : 'Reject',
+    });
+    if (comment == null) return;
+    setUpdatingId(app.id);
+    try {
+      await axios.post(
+        `${API_BASE_URL}/api/leaves/${app.id}/decide/`,
+        { decision, comment },
+        { headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}` } }
+      );
+      showToast(approve ? (who === 'HR' ? 'Approved and sent to the CEO' : 'Leave approved') : 'Leave rejected', 'success');
+      refreshNotifications();
+      fetchData();
+      if (isAdminView) fetchAllBalances();
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to update the request', 'error');
+      fetchData();
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   /* ---------------- Derived ---------------- */
   // My own requests, and requests where a colleague handed their tasks to me.
   const myApplications = useMemo(
@@ -331,6 +397,8 @@ const LeaveApplication = () => {
 
   const filteredApplications = useMemo(() => {
     if (statusFilter === 'ALL') return applications;
+    // approval workflow: "Awaiting HR" / "Awaiting CEO" filter on the stage, the rest on status
+    if (statusFilter.startsWith('AWAITING_')) return applications.filter((a) => leaveStatus(a).key === statusFilter);
     return applications.filter((a) => a.status === statusFilter);
   }, [applications, statusFilter]);
 
@@ -429,6 +497,15 @@ const LeaveApplication = () => {
         .lv-stat-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; background: rgba(42, 154, 203, .08); color: #2d358b; font-size: 12px; }
         .lv-stat-chip strong { font-variant-numeric: tabular-nums; }
         .lv-stat-chip.muted { background: #f3f4f6; color: #6b7280; }
+        /* annual leave encashment hint */
+        .lv-encash { margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(45, 53, 139, .14); }
+        .lv-encash-bar { height: 5px; border-radius: 999px; background: #EEF1F6; overflow: hidden; margin-bottom: 9px; }
+        .lv-encash-bar span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2a9acb, #e8b923); transition: width .6s ease; }
+        .lv-encash-text { margin: 0; display: flex; align-items: flex-start; gap: 7px; color: #5f668f; font-size: 11.5px; line-height: 1.5; text-align: left; }
+        .lv-encash-text svg { flex: 0 0 auto; margin-top: 2px; color: #C99A32; }
+        .lv-encash-text strong { color: #2d358b; font-weight: 700; }
+        .lv-encash.ready .lv-encash-bar span { background: linear-gradient(90deg, #16a34a, #22c55e); }
+        .lv-encash.ready .lv-encash-text svg, .lv-encash.ready .lv-encash-text strong { color: #15803d; }
         .lv-balance-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
         .lv-balance-card { position: relative; overflow: hidden; padding: 20px; border-radius: 14px; background: #fff; border: 1px solid var(--line); box-shadow: 0 4px 18px rgba(20, 43, 62, .05); transition: transform .2s ease, box-shadow .2s ease; animation: lv-fadein .5s ease both; }
         .lv-balance-card:hover { transform: translateY(-3px); box-shadow: 0 14px 32px rgba(20, 43, 62, .1); }
@@ -589,8 +666,8 @@ const LeaveApplication = () => {
           <div className="lv-eyebrow">YANG KHOR HUMAN RESOURCE OFFICE</div>
           <h1 className="lv-title">Leave Application</h1>
           <p className="lv-subtitle">
-            {canApproveLeaves
-              ? 'Review and approve employee leave requests.'
+            {isAdminView
+              ? 'Review leave requests: HR approves first, then the CEO gives the final decision.'
               : 'Apply for leave and track your request history.'}
           </p>
           <div className="lv-rule" />
@@ -627,6 +704,23 @@ const LeaveApplication = () => {
                           <CalendarMinus size={14} aria-hidden="true" /> Taken <strong>{fmtDays(a.taken)}</strong>
                         </span>
                       </div>
+                      {/* encashment hint: months left until 30 days (2.5 days per unused month) */}
+                      {(() => {
+                        const e = encashmentInfo(a.accumulated);
+                        return (
+                          <div className={`lv-encash${e.ready ? ' ready' : ''}`}>
+                            <div className="lv-encash-bar" aria-hidden="true"><span style={{ width: `${e.pct}%` }} /></div>
+                            <p className="lv-encash-text">
+                              <Wallet size={14} aria-hidden="true" />
+                              {e.ready ? (
+                                <span>You have <strong>{fmtDays(a.accumulated)} days</strong> saved up, so you can now claim <strong>70% of your monthly salary</strong> for your annual leave.</span>
+                              ) : (
+                                <span><strong>{e.months} more month{e.months === 1 ? '' : 's'}</strong> (around {e.by}) to reach 30 days, if you take no annual leave.</span>
+                              )}
+                            </p>
+                          </div>
+                        );
+                      })()}
                     </section>
                   );
                 }
@@ -700,7 +794,7 @@ const LeaveApplication = () => {
                 </div>
               ) : (
                 <div className="lv-table-wrap">
-                  <table className="lv-table">
+                  <table className="lv-table yk-stack">
                     <thead>
                       <tr>
                         <th>Leave Type</th>
@@ -708,15 +802,15 @@ const LeaveApplication = () => {
                         <th>Days</th>
                         <th>Handed over to</th>
                         <th>Status</th>
+                        <th>Progress</th>
                         <th>Proof</th>
                       </tr>
                     </thead>
                     <tbody>
                       {myHistory.map((app) => {
-                        const meta = getStatusMeta(app.status);
                         return (
                           <tr key={app.id}>
-                            <td>
+                            <td className="yk-stack-head">
                               <span className="lv-type-badge">
                                 <span className="lv-type-icon">
                                   <Icon
@@ -727,20 +821,20 @@ const LeaveApplication = () => {
                                 {app.leave_type === 'OTHER' && app.other_leave_type ? app.other_leave_type : formatLeaveType(app.leave_type)}
                               </span>
                             </td>
-                            <td>
+                            <td data-label="Dates">
                               <span className="lv-date-range">
                                 {formatDate(app.start_date)}
                                 <span className="lv-date-arrow">→</span>
                                 {formatDate(app.end_date)}
                               </span>
                             </td>
-                            <td>
+                            <td data-label="Days">
                               <span className="lv-days-pill">
                                 <Icon path={icons.calendar} size={12} />
                                 {fmtDays(app.number_of_days)}
                               </span>
                             </td>
-                            <td>
+                            <td data-label="Handed over to">
                               {app.handover_to_detail ? (
                                 <span className="lv-handover">
                                   <span className="lv-handover-name">{app.handover_to_detail.name}</span>
@@ -750,23 +844,15 @@ const LeaveApplication = () => {
                                 <span className="lv-doc-empty">—</span>
                               )}
                             </td>
-                            <td>
-                              <span
-                                className="lv-status"
-                                style={{
-                                  background: meta.bg,
-                                  color: meta.text,
-                                  border: `1px solid ${meta.border}`,
-                                }}
-                              >
-                                <span
-                                  className="lv-status-dot"
-                                  style={{ background: meta.dot }}
-                                />
-                                {formatStatus(app.status)}
-                              </span>
+                            <td data-label="Status">
+                              <StatusPill app={app} />
                             </td>
-                            <td>
+                            {/* approval workflow: open the HR -> CEO progress tracker */}
+                            <td data-label="Progress">
+                              <ThemeButton variant="ghost" size="xs" icon={<Icon path={icons.eye} size={13} />}
+                                onClick={() => setTrail(app)} text="Track" />
+                            </td>
+                            <td data-label="Proof">
                               {app.document ? (
                                 <a
                                   className="lv-doc-link"
@@ -800,7 +886,7 @@ const LeaveApplication = () => {
                   </h2>
                 </div>
                 <div className="lv-table-wrap">
-                  <table className="lv-table">
+                  <table className="lv-table yk-stack">
                     <thead>
                       <tr>
                         <th>Colleague</th>
@@ -812,29 +898,25 @@ const LeaveApplication = () => {
                     </thead>
                     <tbody>
                       {handoversToMe.map((app) => {
-                        const meta = getStatusMeta(app.status);
                         return (
                           <tr key={app.id}>
-                            <td>
+                            <td className="yk-stack-head">
                               <span className="lv-handover">
                                 <span className="lv-handover-name">{app.applicant?.name || app.employee_name}</span>
                                 <span className="lv-handover-sub">{app.applicant?.designation}</span>
                               </span>
                             </td>
-                            <td>{app.leave_type === 'OTHER' && app.other_leave_type ? app.other_leave_type : formatLeaveType(app.leave_type)}</td>
-                            <td>
+                            <td data-label="Leave">{app.leave_type === 'OTHER' && app.other_leave_type ? app.other_leave_type : formatLeaveType(app.leave_type)}</td>
+                            <td data-label="Dates">
                               <span className="lv-date-range">
                                 {formatDate(app.start_date)}
                                 <span className="lv-date-arrow">→</span>
                                 {formatDate(app.end_date)}
                               </span>
                             </td>
-                            <td><span className="lv-days-pill"><Icon path={icons.calendar} size={12} />{fmtDays(app.number_of_days)}</span></td>
-                            <td>
-                              <span className="lv-status" style={{ background: meta.bg, color: meta.text, border: `1px solid ${meta.border}` }}>
-                                <span className="lv-status-dot" style={{ background: meta.dot }} />
-                                {formatStatus(app.status)}
-                              </span>
+                            <td data-label="Days"><span className="lv-days-pill"><Icon path={icons.calendar} size={12} />{fmtDays(app.number_of_days)}</span></td>
+                            <td data-label="Status">
+                              <StatusPill app={app} />
                             </td>
                           </tr>
                         );
@@ -975,6 +1057,8 @@ const LeaveApplication = () => {
                 >
                   <option value="ALL">All Status</option>
                   <option value="PENDING">Pending</option>
+                  <option value="AWAITING_HR">Awaiting HR</option>
+                  <option value="AWAITING_CEO">Awaiting CEO</option>
                   <option value="APPROVED">Approved</option>
                   <option value="REJECTED">Rejected</option>
                 </ThemedSelect>
@@ -994,7 +1078,7 @@ const LeaveApplication = () => {
                 </div>
               ) : (
                 <div className="lv-table-wrap">
-                  <table className="lv-table" style={{ minWidth: 1300 }}>
+                  <table className="lv-table yk-stack" style={{ minWidth: 1300 }}>
                     <thead>
                       <tr>
                         <th>Employee</th>
@@ -1009,7 +1093,6 @@ const LeaveApplication = () => {
                     </thead>
                     <tbody>
                       {filteredApplications.map((app) => {
-                        const meta = getStatusMeta(app.status);
                         const initials = (app.employee_name || 'U')
                           .split(/\s+/)
                           .filter(Boolean)
@@ -1019,7 +1102,7 @@ const LeaveApplication = () => {
                           .toUpperCase();
                         return (
                           <tr key={app.id}>
-                            <td>
+                            <td className="yk-stack-head">
                               <div className="lv-employee-cell">
                                 <div className="lv-emp-avatar"><UserAvatar src={app.applicant?.profile_picture} gender={app.applicant?.gender} alt="" style={{ width: '100%', height: '100%' }} /></div>
                                 <div>
@@ -1032,7 +1115,7 @@ const LeaveApplication = () => {
                                 </div>
                               </div>
                             </td>
-                            <td>
+                            <td data-label="Leave Type">
                               <span className="lv-type-badge">
                                 <span className="lv-type-icon">
                                   <Icon
@@ -1043,38 +1126,25 @@ const LeaveApplication = () => {
                                 {formatLeaveType(app.leave_type)}
                               </span>
                             </td>
-                            <td>
+                            <td data-label="Dates">
                               <span className="lv-date-range">
                                 {formatDate(app.start_date)}
                                 <span className="lv-date-arrow">→</span>
                                 {formatDate(app.end_date)}
                               </span>
                             </td>
-                            <td>
+                            <td data-label="Days">
                               <span className="lv-days-pill">
                                 <Icon path={icons.calendar} size={12} />
                                 {fmtDays(app.number_of_days)}
                               </span>
                             </td>
-                            <td>
-                              <span
-                                className="lv-status"
-                                style={{
-                                  background: meta.bg,
-                                  color: meta.text,
-                                  border: `1px solid ${meta.border}`,
-                                }}
-                              >
-                                <span
-                                  className="lv-status-dot"
-                                  style={{ background: meta.dot }}
-                                />
-                                {formatStatus(app.status)}
-                              </span>
+                            <td data-label="Status">
+                              <StatusPill app={app} />
                             </td>
                             
                             {/* NEW COLUMN: REASON */}
-                            <td>
+                            <td data-label="Reason">
                               <div style={{ 
                                 fontSize: '12px', 
                                 color: '#4B5563', 
@@ -1087,7 +1157,7 @@ const LeaveApplication = () => {
                               </div>
                             </td>
 
-                            <td>
+                            <td data-label="Proof Document">
                               {app.document ? (
                                 <a
                                   className="lv-doc-link"
@@ -1102,29 +1172,29 @@ const LeaveApplication = () => {
                                 <span className="lv-doc-empty">None</span>
                               )}
                             </td>
-                            <td>
-                              {/* UPDATED: Use canApproveLeaves instead of isSuperAdmin */}
-                              {canApproveLeaves && app.status === 'PENDING' ? (
-                                <div className="lv-actions">
-                                  <ThemeButton variant="soft-success" size="xs" icon={<Icon path={icons.check} size={13} />}
-                                    className="lv-action lv-action-approve"
-                                    onClick={() =>
-                                      handleStatusChange(app.id, 'APPROVED')
-                                    }
-                                    disabled={updatingId === app.id} text="Approve" />
-                                  <ThemeButton variant="soft-danger" size="xs" icon={<Icon path={icons.x} size={13} />}
-                                    className="lv-action lv-action-reject"
-                                    onClick={() =>
-                                      handleStatusChange(app.id, 'REJECTED')
-                                    }
-                                    disabled={updatingId === app.id} text="Reject" />
-                                </div>
-                              ) : (
-                                <span className="lv-processed">
-                                  <Icon path={icons.check} size={13} />
-                                  {app.status === 'PENDING' ? 'Pending Approval' : 'Processed'}
-                                </span>
-                              )}
+                            <td data-label="Action">
+                              {/* approval workflow: only the reviewer of the current stage (HR, then CEO) gets the buttons */}
+                              <div className="lv-actions">
+                                {canDecide(app) ? (
+                                  <>
+                                    <ThemeButton variant="soft-success" size="xs" icon={<Icon path={icons.check} size={13} />}
+                                      className="lv-action lv-action-approve"
+                                      onClick={() => handleDecision(app, 'APPROVE')}
+                                      disabled={updatingId === app.id} text="Approve" />
+                                    <ThemeButton variant="soft-danger" size="xs" icon={<Icon path={icons.x} size={13} />}
+                                      className="lv-action lv-action-reject"
+                                      onClick={() => handleDecision(app, 'REJECT')}
+                                      disabled={updatingId === app.id} text="Reject" />
+                                  </>
+                                ) : (
+                                  <span className="lv-processed">
+                                    <Icon path={app.status === 'PENDING' ? icons.clock2 : icons.check} size={13} />
+                                    {app.status === 'PENDING' ? (app.stage === 'CEO' ? 'With CEO' : 'With HR') : 'Processed'}
+                                  </span>
+                                )}
+                                <ThemeButton variant="ghost" size="xs" icon={<Icon path={icons.eye} size={13} />}
+                                  onClick={() => setTrail(app)} text="Track" />
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1273,6 +1343,9 @@ const LeaveApplication = () => {
         />
 
         {/* Toast */}
+        {/* approval workflow: progress tracker modal */}
+        {trail && <LeaveTrail leave={trail} onClose={() => setTrail(null)} />}
+
         {toast && (
           <div className={`lv-toast ${toast.type}`}>
             <Icon

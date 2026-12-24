@@ -3,6 +3,7 @@ import axios from 'axios';
 import {
   Send, Plus, Search, Paperclip, ChevronLeft, ChevronRight, X, CalendarDays, FileText,
   UserRound, Trash2, Save, Inbox, Hash, Layers, CalendarRange, Loader2, CheckCircle2, AlertCircle, RotateCcw,
+  Building2, Tags,
 } from 'lucide-react';
 import { API_ORIGIN } from '../config';
 import { appConfirm } from './AppDialog';
@@ -12,6 +13,21 @@ import ThemeButton from './ThemeButton';
 const sameNumber = (a, b) => (a || '').replace(/\s+/g, '').toLowerCase() === (b || '').replace(/\s+/g, '').toLowerCase();
 
 const PAGE_SIZE = 15;
+
+// ISO document ID (YKPL Document ID Register): YKPL/DEPT/TYPE/YYYY/MM/NNN ("/" is the separator).
+// Year and month come from the dispatch date; NNN is the running number from the server.
+const COMPANY_CODE = 'YKPL';
+const DEPT_KEY = 'hro_dispatch_department';
+const TYPE_KEY = 'hro_dispatch_doc_type';
+const composeDocId = (dept, type, dateISO, seq) => {
+  const [y, m] = (dateISO || todayISO()).split('-');
+  return `${COMPANY_CODE}/${dept}/${type}/${y}/${m}/${String(seq).padStart(3, '0')}`;
+};
+// "YKPL/ADM/REC/2026/12/305" -> { dept, type, seq }; null for old YangKhor/2026/305 numbers
+const docIdParts = (num) => {
+  const m = /^\s*YKPL\s*[/-]\s*([A-Z]{2,5})\s*[/-]\s*([A-Z]{2,5})\s*[/-]\s*\d{4}\s*[/-]\s*\d{1,2}\s*[/-]\s*(\d{1,6})\s*$/i.exec(num || '');
+  return m ? { dept: m[1].toUpperCase(), type: m[2].toUpperCase(), seq: Number(m[3]) } : null;
+};
 const auth = (extra = {}) => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}`, ...extra } });
 const fileUrl = (src) => (!src ? null : /^https?:/.test(src) ? src : `${API_ORIGIN}${src}`);
 const todayISO = () => {
@@ -49,10 +65,17 @@ const pageList = (page, total) => {
 };
 
 /* ------------------------------------------------------------------ form modal */
-const DispatchModal = ({ mode, item, onClose, onSaved, onDeleted }) => {
+const DispatchModal = ({ mode, item, options, onClose, onSaved, onDeleted }) => {
   const isNew = mode === 'new';
   const editable = isNew || item?.can_edit;
   const [number, setNumber] = useState(isNew ? '' : item.dispatch_number);
+  // ISO document ID: department and document type pickers (new entries, and edits of YKPL numbers)
+  const departments = options?.departments || [];
+  const docTypes = options?.doc_types || [];
+  const itemParts = isNew ? null : docIdParts(item.dispatch_number);
+  const [dept, setDept] = useState(() => (isNew ? localStorage.getItem(DEPT_KEY) || 'ADM' : itemParts?.dept || ''));
+  const [docType, setDocType] = useState(() => (isNew ? localStorage.getItem(TYPE_KEY) || 'REC' : itemParts?.type || ''));
+  const showPickers = isNew || !!itemParts;
   const [numberLoading, setNumberLoading] = useState(isNew);
   const [suggested, setSuggested] = useState('');
   // idle | checking | ok | taken | invalid
@@ -76,11 +99,17 @@ const DispatchModal = ({ mode, item, onClose, onSaved, onDeleted }) => {
     return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
   }, [onClose, saving]);
 
+  // ISO document ID: running number for a new entry (the department/type/date are filled in below)
+  const [nextSeq, setNextSeq] = useState(null);
+  const fetchNext = useCallback(() => axios.get(`${API_ORIGIN}/api/dispatches/next-number/`,
+    { ...auth(), params: { department: dept, doc_type: docType, date } })
+    .then((r) => { setNextSeq(r.data.sequence); return r.data; }), [dept, docType, date]);
+
   useEffect(() => {
     if (!isNew) return;
     detailsRef.current?.focus();
-    axios.get(`${API_ORIGIN}/api/dispatches/next-number/`, auth())
-      .then((r) => { setNumber(r.data.dispatch_number); setSuggested(r.data.dispatch_number); })
+    fetchNext()
+      .then((d) => { setNumber(d.dispatch_number); setSuggested(d.dispatch_number); })
       .catch(() => setNumber(''))
       .finally(() => setNumberLoading(false));
     axios.get(`${API_ORIGIN}/api/my-profile/`, auth())
@@ -89,14 +118,31 @@ const DispatchModal = ({ mode, item, onClose, onSaved, onDeleted }) => {
         setMe(`${p.first_name || ''} ${p.last_name || ''}`.trim() || p.username || localStorage.getItem('username') || '');
       })
       .catch(() => setMe(localStorage.getItem('username') || ''));
-  }, [isNew]);
+  }, [isNew]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ISO document ID: picking a department / type or changing the date rebuilds the number
+  // (new entry: with the next running number; edit: keeping this entry's own number)
+  const rebuildNumber = (nextDept, nextType, nextDate) => {
+    if (!showPickers || !nextDept || !nextType) return;
+    const seq = isNew ? nextSeq : itemParts?.seq;
+    if (!seq) return;
+    const id = composeDocId(nextDept, nextType, nextDate, seq);
+    setNumber(id);
+    if (isNew) setSuggested(id);
+    setError('');
+  };
+  const pickDept = (v) => { setDept(v); if (isNew) localStorage.setItem(DEPT_KEY, v); rebuildNumber(v, docType, date); };
+  const pickType = (v) => { setDocType(v); if (isNew) localStorage.setItem(TYPE_KEY, v); rebuildNumber(dept, v, date); };
+  const pickDate = (v) => { setDate(v); rebuildNumber(dept, docType, v); };
+  // when the running number arrives late, apply it to whatever department/type is picked by then
+  useEffect(() => { if (isNew && nextSeq) rebuildNumber(dept, docType, date); }, [nextSeq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Live check: is the typed number well-formed and not used yet?
   const original = isNew ? '' : item.dispatch_number;
   useEffect(() => {
     if (!editable || numberLoading) return undefined;
     const value = number.trim();
-    if (!value) { setNumberState({ status: 'invalid', message: 'Enter a dispatch number, e.g. YangKhor/2026/305.' }); return undefined; }
+    if (!value) { setNumberState({ status: 'invalid', message: 'Enter a dispatch number, e.g. YKPL/ADM/REC/2026/12/305.' }); return undefined; }
     if (!isNew && sameNumber(value, original)) { setNumberState({ status: 'idle', message: '' }); return undefined; }
     setNumberState({ status: 'checking', message: '' });
     let alive = true;
@@ -117,7 +163,7 @@ const DispatchModal = ({ mode, item, onClose, onSaved, onDeleted }) => {
 
   const applyNextNumber = async () => {
     try {
-      const { data } = await axios.get(`${API_ORIGIN}/api/dispatches/next-number/`, auth());
+      const data = await fetchNext();
       setSuggested(data.dispatch_number);
       setNumber(data.dispatch_number);
       setError('');
@@ -143,6 +189,8 @@ const DispatchModal = ({ mode, item, onClose, onSaved, onDeleted }) => {
     if (!details.trim()) { setError('Please describe what is being dispatched.'); detailsRef.current?.focus(); return; }
     const fd = new FormData();
     if (isNew || !sameNumber(number, original)) fd.append('dispatch_number', number.trim());
+    // ISO document ID: the server rebuilds the number from these if none is sent
+    if (isNew) { fd.append('department', dept); fd.append('doc_type', docType); }
     fd.append('details', details.trim());
     fd.append('dispatch_date', date || '');
     if (file) fd.append('file', file);
@@ -208,7 +256,7 @@ const DispatchModal = ({ mode, item, onClose, onSaved, onDeleted }) => {
                 <input
                   id="dp-number-input" ref={numberRef} className={`dp-ticket-input is-${numberState.status}`}
                   value={number} onChange={(e) => { setNumber(e.target.value); setError(''); }}
-                  spellCheck={false} autoComplete="off" maxLength={40} placeholder="YangKhor/2026/305"
+                  spellCheck={false} autoComplete="off" maxLength={40} placeholder="YKPL/ADM/REC/2026/12/305"
                   aria-invalid={['invalid', 'taken'].includes(numberState.status)}
                   aria-describedby="dp-number-status"
                 />
@@ -230,10 +278,33 @@ const DispatchModal = ({ mode, item, onClose, onSaved, onDeleted }) => {
             )}
           </div>
 
+          {/* ISO document ID: YKPL/<department>/<type>/<year>/<month>/<running number> */}
+          {showPickers && (
+            <div className="dp-grid">
+              <div className="dp-field">
+                <span><Building2 size={13} /> Department {editable && <em>*</em>}</span>
+                <ThemedSelect value={dept} onChange={(e) => pickDept(e.target.value)} disabled={!editable} aria-label="Department">
+                  {departments.map((d) => <option key={d.code} value={d.code}>{d.code} · {d.label}</option>)}
+                </ThemedSelect>
+              </div>
+              <div className="dp-field">
+                <span><Tags size={13} /> Document Type {editable && <em>*</em>}</span>
+                <ThemedSelect value={docType} onChange={(e) => pickType(e.target.value)} disabled={!editable} aria-label="Document type">
+                  {docTypes.map((t) => <option key={t.code} value={t.code}>{t.code} · {t.label}</option>)}
+                </ThemedSelect>
+              </div>
+            </div>
+          )}
+          {showPickers && editable && (
+            <p className="dp-id-hint">
+              Year and month come from the dispatch date. The last number keeps counting up whatever the department or type.
+            </p>
+          )}
+
           <div className="dp-grid">
             <label className="dp-field">
               <span><CalendarDays size={13} /> Dispatch Date</span>
-              <input type="date" value={date} onChange={(e) => setDate(e.target.value)} disabled={!editable} max="2099-12-31" />
+              <input type="date" value={date} onChange={(e) => pickDate(e.target.value)} disabled={!editable} max="2099-12-31" />
             </label>
             <div className="dp-field">
               <span><UserRound size={13} /> Dispatched By</span>
@@ -387,7 +458,7 @@ const Dispatch = () => {
           <div className="dp-stat"><div className="dp-stat-icon"><Layers size={18} /></div><div><span>Total Dispatches</span><strong>{stats ? stats.total.toLocaleString() : '—'}</strong></div></div>
           <div className="dp-stat"><div className="dp-stat-icon sky"><CalendarRange size={18} /></div><div><span>This Year</span><strong>{stats ? stats.this_year.toLocaleString() : '—'}</strong></div></div>
           <div className="dp-stat"><div className="dp-stat-icon gold"><UserRound size={18} /></div><div><span>Sent by Me</span><strong>{stats ? stats.mine.toLocaleString() : '—'}</strong></div></div>
-          <div className="dp-stat next"><div className="dp-stat-icon"><Hash size={18} /></div><div><span>Next Number</span><strong className="dp-mono">{stats ? stats.next_number : '—'}</strong></div></div>
+          <div className="dp-stat next"><div className="dp-stat-icon"><Hash size={18} /></div><div><span>Next Number</span><strong className="dp-mono">{stats ? (stats.next_sequence ? `No. ${String(stats.next_sequence).padStart(3, '0')}` : stats.next_number) : '—'}</strong></div></div>
         </div>
 
         <div className="dp-card">
@@ -412,11 +483,11 @@ const Dispatch = () => {
           {error && <div className="dp-error dp-error-bar" role="alert">{error} <ThemeButton variant="ghost" size="xs" onClick={load} text="Retry" /></div>}
 
           <div className={`dp-table-wrap${loading && data ? ' is-loading' : ''}`}>
-            <table className="dp-table">
+            <table className="dp-table yk-stack">
               <thead>
                 <tr>
                   <th style={{ width: 56 }}>#</th>
-                  <th style={{ width: 180 }}>Dispatch No.</th>
+                  <th style={{ width: 250 }}>Dispatch No.</th>
                   <th style={{ width: 130 }}>Date</th>
                   <th>Details</th>
                   <th style={{ width: 230 }}>Dispatched By</th>
@@ -443,17 +514,17 @@ const Dispatch = () => {
                       onClick={() => openRow(row)}
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRow(row); } }}
                     >
-                      <td className="dp-muted">{from + i}</td>
-                      <td><span className="dp-number">{row.dispatch_number}</span></td>
-                      <td className={row.dispatch_date ? '' : 'dp-muted'}>{fmtDate(row.dispatch_date)}</td>
-                      <td><div className={`dp-details${row.details ? '' : ' dp-muted'}`}>{row.details || 'No details recorded'}</div></td>
-                      <td>
+                      <td data-label="#" className="dp-muted">{from + i}</td>
+                      <td className="yk-stack-head"><span className="dp-number">{row.dispatch_number}</span></td>
+                      <td data-label="Date" className={row.dispatch_date ? '' : 'dp-muted'}>{fmtDate(row.dispatch_date)}</td>
+                      <td data-label="Details"><div className={`dp-details${row.details ? '' : ' dp-muted'}`}>{row.details || 'No details recorded'}</div></td>
+                      <td data-label="Dispatched By">
                         <div className="dp-sender">
                           <span className={`dp-avatar${s.linked ? '' : ' ghost'}`}>{initials(s.name)}</span>
                           <div><strong>{s.name}</strong><small>{s.email}</small></div>
                         </div>
                       </td>
-                      <td>
+                      <td data-label="Attachment">
                         {row.file ? (
                           <a className="dp-attach" href={fileUrl(row.file)} target="_blank" rel="noreferrer"
                              onClick={(e) => e.stopPropagation()} title={row.file_name} aria-label={`Open ${row.file_name}`}>
@@ -484,7 +555,8 @@ const Dispatch = () => {
       </div>
 
       {modal && (
-        <DispatchModal mode={modal.mode} item={modal.item} onClose={closeModal} onSaved={handleSaved} onDeleted={handleDeleted} />
+        <DispatchModal mode={modal.mode} item={modal.item} options={{ departments: data?.departments, doc_types: data?.doc_types }}
+          onClose={closeModal} onSaved={handleSaved} onDeleted={handleDeleted} />
       )}
       {toast && <div className="dp-toast" role="status"><Send size={15} /> {toast}</div>}
     </>
@@ -586,7 +658,7 @@ const CSS = `
 .dp-modal-body { padding:20px 22px; overflow-y:auto; display:flex; flex-direction:column; gap:16px; }
 .dp-ticket { position:relative; padding:16px 18px; border-radius:14px; border:1.5px dashed #b9c6ea; background:repeating-linear-gradient(135deg,#fbfcff 0 10px,#f6f8fe 10px 20px); }
 .dp-ticket-label { display:flex; align-items:center; gap:5px; color:#6B7280; font-size:10.5px; font-weight:700; letter-spacing:.7px; text-transform:uppercase; }
-.dp-ticket-number { margin-top:6px; min-height:30px; display:flex; align-items:center; color:#2d358b; font-family:"Cascadia Mono",Consolas,monospace; font-size:24px; font-weight:700; letter-spacing:.4px; }
+.dp-ticket-number { margin-top:6px; min-height:30px; display:flex; align-items:center; color:#2d358b; font-family:"Cascadia Mono",Consolas,monospace; font-size:clamp(16px, 4.4vw, 22px); font-weight:700; letter-spacing:.4px; }
 .dp-ticket-number .dp-skel { width:220px; height:22px; }
 .dp-ticket-label em { color:#DC2626; font-style:normal; }
 .dp-ticket-input { width:100%; padding:2px 0 4px; border:0; border-bottom:2px dashed transparent; background:transparent; outline:0;
@@ -606,6 +678,7 @@ const CSS = `
 .dp-field { display:flex; flex-direction:column; gap:6px; position:relative; }
 .dp-field > span { display:flex; align-items:center; gap:6px; color:#374151; font-size:11.5px; font-weight:700; letter-spacing:.3px; text-transform:uppercase; }
 .dp-field > span svg { color:#2a9acb; }
+.dp-id-hint { margin:-4px 0 0; color:#6B7280; font-size:11.5px; line-height:1.5; }
 .dp-field em { color:#DC2626; font-style:normal; }
 .dp-field input, .dp-field textarea { width:100%; padding:10px 12px; border:1px solid #E5E7EB; border-radius:10px; font:inherit; font-size:13.5px; color:#1F2A37; background:#fff; transition:border-color .15s, box-shadow .15s; }
 .dp-field textarea { resize:vertical; min-height:96px; line-height:1.5; }

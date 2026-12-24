@@ -310,6 +310,22 @@ class LeaveApplication(models.Model):
                                     help_text="Colleague the applicant's tasks are handed over to")
     handover_address = models.CharField(max_length=255, blank=True, default='')
     handover_phone = models.CharField(max_length=20, blank=True, default='')
+    # --- Approval workflow: HR reviews first, then the CEO. An HR rejection ends the request
+    # there and goes straight back to the employee. `status` stays PENDING until the end. ---
+    STAGE_CHOICES = [
+        ('HR', 'Awaiting HR'),
+        ('CEO', 'Awaiting CEO'),
+        ('DONE', 'Completed'),
+    ]
+    stage = models.CharField(max_length=10, choices=STAGE_CHOICES, default='HR')
+    hr_decision = models.CharField(max_length=10, blank=True, default='')   # APPROVED / REJECTED
+    hr_comment = models.TextField(blank=True, default='')
+    hr_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    hr_at = models.DateTimeField(null=True, blank=True)
+    ceo_decision = models.CharField(max_length=10, blank=True, default='')  # APPROVED / REJECTED
+    ceo_comment = models.TextField(blank=True, default='')
+    ceo_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    ceo_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     def __str__(self):
@@ -325,6 +341,10 @@ class Notification(models.Model):
         ('LEAVE_REJECTED', 'Leave rejected'),
         # HR bulk leave upload (Human Resource > Leave Management) changed this person's balance
         ('LEAVE_BALANCE_UPDATED', 'Leave balance updated'),
+        # leave approval workflow: a request is waiting for this person's review (HR or CEO)
+        ('LEAVE_REVIEW', 'Leave awaiting review'),
+        # leave approval workflow: HR approved and sent the request on to the CEO
+        ('LEAVE_FORWARDED', 'Leave forwarded to CEO'),
     ]
     recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
     actor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
@@ -404,6 +424,30 @@ class Dispatch(models.Model):
     """Outgoing letter register. Numbers look like YangKhor/2026/305 and are
     assigned by the server, never typed by the user."""
     PREFIX = 'YangKhor'
+    # --- ISO document ID (YKPL Document ID Register): YKPL/DEPT/TYPE/YYYY/MM/NNN ---
+    # The running number NNN keeps counting up across departments, types, months and years.
+    COMPANY_CODE = 'YKPL'
+    DEPARTMENTS = [
+        ('ADM', 'Administration (HR & Admin)'),
+        ('FIN', 'Finance & Accounts'),
+        ('THD', 'Technical Department'),
+        ('GMC', 'GMC'),
+    ]
+    DOC_TYPES = [
+        ('REC', 'Record / Letter'),
+        ('FO', 'Office Order'),
+        ('MOM', 'Minutes of Meeting'),
+        ('RPT', 'Report'),
+        ('POL', 'Policy'),
+        ('SOP', 'Standard Operating Procedure'),
+        ('WI', 'Work Instruction'),
+        ('MAN', 'Manual'),
+        ('FRM', 'Form / Template'),
+        ('BRD', 'Business Requirement Document'),
+        ('SRS', 'System Requirement Specification'),
+        ('PP', 'Project Plan'),
+        ('CR', 'Change Request'),
+    ]
 
     dispatch_number = models.CharField(max_length=40, unique=True)
     year = models.PositiveSmallIntegerField(db_index=True)
@@ -416,6 +460,10 @@ class Dispatch(models.Model):
     # Who it came from in the old register, kept when no account matches yet.
     uploaded_by_email = models.EmailField(blank=True, default='')
     legacy_id = models.CharField(max_length=40, unique=True, null=True, blank=True)
+    # ISO document ID parts (empty for old YangKhor/2026/305 numbers)
+    department = models.CharField(max_length=8, blank=True, default='')
+    doc_type = models.CharField(max_length=8, blank=True, default='')
+    month = models.PositiveSmallIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -433,6 +481,29 @@ class Dispatch(models.Model):
     def next_number(cls, year):
         last = cls.objects.filter(year=year).aggregate(m=models.Max('sequence'))['m'] or 0
         return year, last + 1
+
+    # ISO document ID: the running number carries on from the newest year's last number,
+    # whatever department, type or month came before (2026/304 -> 305 -> ... -> 2027 keeps going).
+    @classmethod
+    def next_sequence(cls):
+        latest = cls.objects.aggregate(y=models.Max('year'))['y']
+        if latest is None:
+            return 1
+        return (cls.objects.filter(year=latest).aggregate(m=models.Max('sequence'))['m'] or 0) + 1
+
+    @classmethod
+    def free_sequence(cls, year):
+        """Next running number not already used in `year` (old YangKhor/<year>/NNN entries count)."""
+        seq = cls.next_sequence()
+        taken = set(cls.objects.filter(year=year, sequence__gte=seq).values_list('sequence', flat=True))
+        while seq in taken:
+            seq += 1
+        return seq
+
+    @classmethod
+    def format_doc_id(cls, department, doc_type, year, month, sequence):
+        # "/" is the separator (YKPL/ADM/REC/2026/12/305)
+        return f"{cls.COMPANY_CODE}/{department}/{doc_type}/{year:04d}/{month:02d}/{sequence:03d}"
 
     def __str__(self):
         return self.dispatch_number

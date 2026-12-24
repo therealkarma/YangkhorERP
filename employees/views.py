@@ -1565,6 +1565,9 @@ class LeaveApplicationCreateView(APIView):
             notify(handover_user, 'LEAVE_HANDOVER', f"{me} handed over tasks to you",
                    f"{me} applied for {label.lower()}, {span}, and named you to take over their tasks.",
                    leave=leave, actor=user)
+            # approval workflow: the request now waits for HR, so let the HR reviewers know
+            from .leave_workflow import notify_reviewers
+            notify_reviewers(leave, 'HR', actor=user)
 
             serializer = LeaveApplicationSerializer(leave)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -1575,7 +1578,8 @@ class LeaveApplicationListView(APIView):
     def get(self, request):
         user = request.user
         profile = user.profile
-        if profile.role in ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD', 'SYSTEM_ANALYST']: leaves = LeaveApplication.objects.all().order_by('-created_at')
+        # approval workflow: 'HRO' added, HR officers review every leave request
+        if profile.role in ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD', 'HRO', 'SYSTEM_ANALYST']: leaves = LeaveApplication.objects.all().order_by('-created_at')
         else: leaves = LeaveApplication.objects.filter(Q(employee=user) | Q(handover_to=user)).order_by('-created_at')
         serializer = LeaveApplicationSerializer(leaves, many=True)
         return Response(serializer.data)
@@ -1586,6 +1590,10 @@ class LeaveApplicationUpdateView(APIView):
         profile = user.profile
         if profile.role not in ['ADMIN', 'CEO', 'CTO', 'GM', 'HR_HEAD', 'SYSTEM_ANALYST']:
             return Response({"error": "Only Admins can approve leaves"}, status=status.HTTP_403_FORBIDDEN)
+        # approval workflow: leaves now go HR -> CEO through /api/leaves/<id>/decide/;
+        # this direct one-step update is kept only as an ADMIN override
+        if profile.role != 'ADMIN':
+            return Response({"error": "Leave requests are reviewed by HR and then the CEO."}, status=status.HTTP_403_FORBIDDEN)
         try:
             leave = LeaveApplication.objects.get(pk=pk)
             old_status = leave.status
@@ -1593,6 +1601,8 @@ class LeaveApplicationUpdateView(APIView):
             if new_status not in ['APPROVED', 'REJECTED']:
                 return Response({"error": "Invalid status"}, status=status.HTTP_400_BAD_REQUEST)
             leave.status = new_status
+            # approval workflow: an admin override finishes the request, so no stage is left waiting
+            leave.stage = 'DONE'
             leave.save()
             
             # LOG LEAVE APPROVAL/REJECTION
@@ -2728,6 +2738,10 @@ def _dispatch_dict(d, user):
         'dispatch_number': d.dispatch_number,
         'year': d.year,
         'sequence': d.sequence,
+        # ISO document ID parts (empty for old YangKhor/... numbers)
+        'department': d.department,
+        'doc_type': d.doc_type,
+        'month': d.month,
         'details': d.details,
         'dispatch_date': d.dispatch_date.isoformat() if d.dispatch_date else None,
         'file': d.file.url if d.file else None,
@@ -2764,13 +2778,42 @@ def _parse_dispatch_date(value):
 
 
 DISPATCH_NUMBER_RE = re.compile(r'^\s*yangkhor\s*/\s*(\d{4})\s*/\s*(\d{1,6})\s*$', re.I)
+# ISO document ID: YKPL/ADM/REC/2026/12/305 ("/" is the separator; a typed "-" is accepted and saved as "/")
+DISPATCH_DOC_ID_RE = re.compile(
+    r'^\s*ykpl\s*[/-]\s*([a-z]{2,5})\s*[/-]\s*([a-z]{2,5})\s*[/-]\s*(\d{4})\s*[/-]\s*(\d{1,2})\s*[/-]\s*(\d{1,6})\s*$', re.I)
+
+
+def _doc_id_parts(raw):
+    """'ykpl/adm/rec/2026/12/305' -> ({'department','doc_type','month', ...}, None) or (None, error)."""
+    m = DISPATCH_DOC_ID_RE.match(str(raw or ''))
+    if not m:
+        return None, None
+    dept, dtype, year, month, seq = m.group(1).upper(), m.group(2).upper(), int(m.group(3)), int(m.group(4)), int(m.group(5))
+    if dept not in dict(Dispatch.DEPARTMENTS):
+        return None, f'Unknown department code "{dept}". Use one of: {", ".join(dict(Dispatch.DEPARTMENTS))}.'
+    if dtype not in dict(Dispatch.DOC_TYPES):
+        return None, f'Unknown document type "{dtype}". Use one of: {", ".join(dict(Dispatch.DOC_TYPES))}.'
+    if not 2000 <= year <= 2099:
+        return None, 'The year in the dispatch number must be between 2000 and 2099.'
+    if not 1 <= month <= 12:
+        return None, 'The month in the dispatch number must be 01 to 12.'
+    if seq == 0:
+        return None, 'The last part of the dispatch number must be 1 or more.'
+    return {'department': dept, 'doc_type': dtype, 'year': year, 'month': month, 'sequence': seq}, None
 
 
 def _parse_dispatch_number(raw):
     """'yangkhor / 2026 / 305' -> ('YangKhor/2026/305', 2026, 305, None)."""
+    # ISO document ID (YKPL/DEPT/TYPE/YYYY/MM/NNN) is the format for new dispatches
+    parts, err = _doc_id_parts(raw)
+    if err:
+        return None, None, None, err
+    if parts:
+        p = parts
+        return Dispatch.format_doc_id(p['department'], p['doc_type'], p['year'], p['month'], p['sequence']), p['year'], p['sequence'], None
     m = DISPATCH_NUMBER_RE.match(str(raw or ''))
     if not m:
-        return None, None, None, 'Dispatch number must look like YangKhor/2026/305.'
+        return None, None, None, 'Dispatch number must look like YKPL/ADM/REC/2026/12/305.'
     year, digits = int(m.group(1)), m.group(2)
     if not 2000 <= year <= 2099:
         return None, None, None, 'The year in the dispatch number must be between 2000 and 2099.'
@@ -2787,15 +2830,21 @@ def _dispatch_clash(number, year, seq, exclude_pk=None):
     return qs.first()
 
 
-def _clash_response(clash):
+def _clash_response(clash, attempted=None):
     year, seq = Dispatch.next_number(timezone.localdate().year)
     when = clash.dispatch_date.strftime('%d %b %Y') if clash.dispatch_date else 'no date'
     about = (clash.details or 'no details').strip().splitlines()[0][:80]
+    next_number = Dispatch.format_number(year, seq)
+    # ISO document ID: suggest the next running number with the same department/type/month
+    parts, _ = _doc_id_parts(attempted)
+    if parts:
+        next_number = Dispatch.format_doc_id(parts['department'], parts['doc_type'], parts['year'], parts['month'],
+                                             Dispatch.free_sequence(parts['year']))
     return Response({
         'error': f'{clash.dispatch_number} is already used ({about}, {when}). Please use a different number.',
         'code': 'duplicate',
         'existing': {'id': clash.id, 'dispatch_number': clash.dispatch_number},
-        'next_number': Dispatch.format_number(year, seq),
+        'next_number': next_number,
     }, status=409)
 
 
@@ -2822,8 +2871,19 @@ class DispatchNextNumberView(APIView):
 
     def get(self, request):
         year, seq = Dispatch.next_number(timezone.localdate().year)
-        return Response({'dispatch_number': Dispatch.format_number(year, seq),
-                         'year': year, 'sequence': seq})
+        # ISO document ID: YKPL/<department>/<type>/<year of date>/<month of date>/<running number>
+        dept = (request.query_params.get('department') or 'ADM').upper()
+        dtype = (request.query_params.get('doc_type') or 'REC').upper()
+        if dept not in dict(Dispatch.DEPARTMENTS):
+            dept = 'ADM'
+        if dtype not in dict(Dispatch.DOC_TYPES):
+            dtype = 'REC'
+        on, _ = _parse_dispatch_date(request.query_params.get('date'))
+        on = on or timezone.localdate()
+        seq = Dispatch.free_sequence(on.year)
+        return Response({'dispatch_number': Dispatch.format_doc_id(dept, dtype, on.year, on.month, seq),
+                         'year': on.year, 'month': on.month, 'sequence': seq,
+                         'department': dept, 'doc_type': dtype})
 
 
 class DispatchListCreateView(APIView):
@@ -2873,8 +2933,13 @@ class DispatchListCreateView(APIView):
                 'this_year': Dispatch.objects.filter(year=this_year).count(),
                 'mine': Dispatch.objects.filter(uploaded_by=request.user).count(),
                 'next_number': Dispatch.format_number(next_year, next_seq),
+                # ISO document ID: the running number the next dispatch gets
+                'next_sequence': Dispatch.next_sequence(),
             },
             'can_manage': _is_dispatch_manager(request.user),
+            # ISO document ID codes for the department / document type pickers
+            'departments': [{'code': c, 'label': l} for c, l in Dispatch.DEPARTMENTS],
+            'doc_types': [{'code': c, 'label': l} for c, l in Dispatch.DOC_TYPES],
         })
 
     def post(self, request):
@@ -2898,29 +2963,43 @@ class DispatchListCreateView(APIView):
                 return Response({'error': err, 'code': 'invalid_number'}, status=400)
             clash = _dispatch_clash(number, year, seq)
             if clash:
-                return _clash_response(clash)
+                return _clash_response(clash, number)
+            # ISO document ID parts (department, type, month) saved with the entry
+            parts, _ = _doc_id_parts(number)
+            parts = parts or {}
             try:
                 with transaction.atomic():
                     d = Dispatch.objects.create(
                         dispatch_number=number, year=year, sequence=seq,
                         details=details, dispatch_date=dispatch_date or timezone.localdate(),
                         file=f, uploaded_by=request.user, uploaded_by_email=request.user.email or '',
+                        department=parts.get('department', ''), doc_type=parts.get('doc_type', ''),
+                        month=parts.get('month'),
                     )
             except IntegrityError:  # saved by someone else a moment ago
                 clash = _dispatch_clash(number, year, seq)
-                return _clash_response(clash) if clash else Response({'error': 'Could not save. Please try again.'}, status=409)
+                return _clash_response(clash, number) if clash else Response({'error': 'Could not save. Please try again.'}, status=409)
             log_audit(request.user, 'CREATE', 'Dispatch', d.id, description=f'Created {d.dispatch_number}', request=request)
             return Response(_dispatch_dict(d, request.user), status=201)
 
-        year = timezone.localdate().year
-        for _ in range(5):  # another user may take the same number at the same moment
+        # ISO document ID: YKPL/<department>/<type>/<YYYY>/<MM of the dispatch date>/<running number>
+        dept = (request.data.get('department') or '').upper()
+        dtype = (request.data.get('doc_type') or 'REC').upper()
+        if dept not in dict(Dispatch.DEPARTMENTS):
+            return Response({'error': 'Please choose a department.'}, status=400)
+        if dtype not in dict(Dispatch.DOC_TYPES):
+            return Response({'error': 'Please choose a document type.'}, status=400)
+        on = dispatch_date or timezone.localdate()
+        year = on.year
+        for attempt in range(5):  # another user may take the same number at the same moment
             try:
                 with transaction.atomic():
-                    year, seq = Dispatch.next_number(year)
+                    seq = Dispatch.free_sequence(on.year) + attempt
                     d = Dispatch.objects.create(
-                        dispatch_number=Dispatch.format_number(year, seq), year=year, sequence=seq,
-                        details=details, dispatch_date=dispatch_date or timezone.localdate(),
+                        dispatch_number=Dispatch.format_doc_id(dept, dtype, on.year, on.month, seq), year=year, sequence=seq,
+                        details=details, dispatch_date=on,
                         file=f, uploaded_by=request.user, uploaded_by_email=request.user.email or '',
+                        department=dept, doc_type=dtype, month=on.month,
                     )
                 break
             except IntegrityError:
@@ -2960,8 +3039,12 @@ class DispatchDetailView(APIView):
             if number != d.dispatch_number:
                 clash = _dispatch_clash(number, year, seq, exclude_pk=d.pk)
                 if clash:
-                    return _clash_response(clash)
+                    return _clash_response(clash, number)
                 d.dispatch_number, d.year, d.sequence = number, year, seq
+                # ISO document ID parts follow the new number (cleared for an old-style number)
+                parts, _ = _doc_id_parts(number)
+                parts = parts or {}
+                d.department, d.doc_type, d.month = parts.get('department', ''), parts.get('doc_type', ''), parts.get('month')
         if 'details' in request.data:
             details = (request.data.get('details') or '').strip()
             if not details:

@@ -65,3 +65,40 @@
     animation: none;
   }
 }
+
+/* ================= PHONES ================= */
+@media (max-width: 760px) {
+  /* 16px text in form fields stops iPhones from zooming in when a field is tapped */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  /* Tables marked "yk-stack": every row becomes a card, each cell shows its column name.
+     Cells carry data-label="Column"; the cell marked yk-stack-head is the card title. */
+  table.yk-stack { display: block; width: 100%; min-width: 0 !important; border-collapse: separate; }
+  table.yk-stack thead { display: none; }
+  table.yk-stack tbody { display: block; padding: 12px 12px 2px; }
+  table.yk-stack tr {
+    display: block; margin: 0 0 12px; padding: 6px 14px;
+    background: #fff; border: 1px solid #E5E7EB; border-radius: 12px;
+    box-shadow: 0 3px 10px rgba(20, 43, 62, .05);
+  }
+  table.yk-stack tr:hover { transform: none; }
+  table.yk-stack td {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: auto !important; max-width: none; padding: 9px 0 !important;
+    border: 0 !important; text-align: right !important; white-space: normal;
+  }
+  table.yk-stack td + td { border-top: 1px dashed #EEF1F6 !important; }
+  table.yk-stack td[data-label]::before {
+    content: attr(data-label); flex: 0 0 auto; max-width: 42%;
+    color: #6B7280; font-size: 10.5px; font-weight: 700; letter-spacing: .6px;
+    text-transform: uppercase; text-align: left;
+  }
+  table.yk-stack td > * { min-width: 0; }
+  table.yk-stack td.yk-stack-head { justify-content: flex-start; text-align: left !important; padding-top: 10px !important; }
+  table.yk-stack td[data-label="#"] { display: none; }
+  table.yk-stack td[data-label="#"] + td { border-top: 0 !important; }
+}

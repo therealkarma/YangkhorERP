@@ -23,6 +23,8 @@ from employees.views import (
 )
 # Human Resource page: bulk leave balance upload (xlsx / csv) and its template
 from employees.hr_leave_import import HRLeaveBalanceImportView, HRLeaveBalanceTemplateView
+# Leave approval workflow: HR review, then CEO review, each with a comment
+from employees.leave_workflow import LeaveDecisionView
 
 urlpatterns = [
     # --- Admin Interface ---
@@ -83,6 +85,8 @@ urlpatterns = [
     path('api/leaves/create/', LeaveApplicationCreateView.as_view(), name='leave-create'),
     path('api/leaves/', LeaveApplicationListView.as_view(), name='leave-list'),
     path('api/leaves/<int:pk>/update/', LeaveApplicationUpdateView.as_view(), name='leave-update'),
+    # HR / CEO approve or reject a leave request at its current stage, with a comment
+    path('api/leaves/<int:pk>/decide/', LeaveDecisionView.as_view(), name='leave-decide'),
 
     # --- Employee & Attendance APIs ---
     path('api/employees/', EmployeeListView.as_view(), name='employee-list'),

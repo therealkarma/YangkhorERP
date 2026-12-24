@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Bell, CalendarCheck2, CalendarX2, Handshake, Send, CheckCheck, CalendarPlus } from 'lucide-react';
+import { Bell, CalendarCheck2, CalendarX2, Handshake, Send, CheckCheck, CalendarPlus, ClipboardCheck, ArrowRightCircle } from 'lucide-react';
 import { API_ORIGIN } from '../config';
 
 // Other parts of the app fire this after an action that may create notifications.
@@ -16,6 +16,9 @@ const KIND = {
   LEAVE_REJECTED: { icon: CalendarX2, tone: 'red' },
   // HR updated this person's leave balance (Human Resource > Leave Management upload)
   LEAVE_BALANCE_UPDATED: { icon: CalendarPlus, tone: 'sky' },
+  // leave approval workflow: a request waits for your review / HR sent your request on to the CEO
+  LEAVE_REVIEW: { icon: ClipboardCheck, tone: 'gold' },
+  LEAVE_FORWARDED: { icon: ArrowRightCircle, tone: 'sky' },
 };
 
 const timeAgo = (iso) => {
