@@ -4,3 +4,4 @@ __pycache__/
 
 # local notes with passwords - never commit
 commands
+node_modules

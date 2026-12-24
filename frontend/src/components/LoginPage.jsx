@@ -1547,8 +1547,9 @@ export default function LoginPage() {
         .yh-ripple { position: absolute; border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.55), transparent 70%); pointer-events: none; transform: translate(-50%, -50%) scale(0); animation: yh-ripple-out .7s ease-out forwards; }
         @keyframes yh-ripple-out { to { transform: translate(-50%, -50%) scale(12); opacity: 0; } }
 
-        .yh-checkmark { display: flex; align-items: center; gap: 10px; }
-        .yh-checkmark svg { width: 22px; height: 22px; }
+        /* the tick sits just left of "Welcome" without taking space, so the word stays centred */
+        .yh-checkmark { position: relative; display: inline-flex; align-items: center; }
+        .yh-checkmark svg { position: absolute; right: 100%; top: 50%; margin-right: 10px; width: 22px; height: 22px; transform: translateY(-50%); }
         .yh-checkmark path { stroke-dasharray: 40; stroke-dashoffset: 40; animation: yh-check-draw .4s ease-out forwards; }
         @keyframes yh-check-draw { to { stroke-dashoffset: 0; } }
 
@@ -1616,6 +1617,8 @@ export default function LoginPage() {
           .yh-card::before, .yh-signin::after,
           .yh-gold, .yh-cloud, .yh-tron-plane, .yh-ray, .yh-underline path,
           .yh-checkmark path, .yh-ripple, .yh-card.shaking { animation: none !important; }
+          /* reduced motion: show the tick fully drawn instead of leaving it invisible */
+          .yh-checkmark path { stroke-dashoffset: 0; }
           .yh-h3d-inner { transform: none !important; }
           .yh-card { transition: none; }
           .yh-signin::before { display: none; }
